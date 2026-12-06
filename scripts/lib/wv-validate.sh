@@ -27,6 +27,14 @@ generate_id() {
 # ID Validation
 # ═══════════════════════════════════════════════════════════════════════════
 
+# _wv_validate_reason <code> — record the call-log reason for a refusal below
+# (wv-9c3fdd). A no-op where this file is sourced without the attempt-journal
+# library (several suites source it alone).
+_wv_validate_reason() {
+    declare -F wv_call_reason >/dev/null 2>&1 && wv_call_reason "$1"
+    return 0
+}
+
 # Validate weave ID format (prevents SQL injection via malformed IDs)
 # Returns 0 if valid, 1 if invalid
 validate_id() {
@@ -45,6 +53,7 @@ validate_id() {
         fi
     fi
     echo -e "${RED}Error: invalid node ID or alias '$id' (expected wv-XXXXXX or alias)${NC}" >&2
+    _wv_validate_reason invalid_argument
     return 1
 }
 
@@ -65,6 +74,7 @@ resolve_id() {
         return 0
     fi
     echo -e "${RED}Error: alias '$id' not found${NC}" >&2
+    _wv_validate_reason not_found
     return 1
 }
 
@@ -142,6 +152,97 @@ validate_metadata_risk_level() {
     value=$(printf '%s' "$1" | jq -r 'if type == "object" and has("risk_level") and .risk_level != null
         then (.risk_level | tostring) else empty end' 2>/dev/null) || return 0
     [ -z "$value" ] || validate_risk_level "$value" "${2:-metadata} risk_level"
+}
+
+# Declared scheduling hints (queue S3a, wv-58e7e6). The names and shapes live
+# in contracts/work-order-policy.json under declared_hints; this one jq
+# definition judges a metadata object against them for the write path below
+# and for the queue facts (wv-ready-facts.sh), so the two cannot disagree.
+# wv_declared_hint_errors($policy) maps a metadata object to a list of
+# {field, value, reason}, one per declared hint whose value breaks its shape.
+# Absent or null declares nothing. Nothing here reads node text.
+WV_DECLARED_HINTS_JQ='
+def wv_declared_hint_errors($policy):
+  . as $m
+  | if type != "object" then [] else
+    [ $policy.declared_hints.fields | to_entries[] | .key as $k | .value as $f
+      | select(($m | has($k)) and $m[$k] != null)
+      | $m[$k] as $v
+      | (if $f.shape == "enum" then
+           ($f.values // $policy[$f.values_from]) as $allowed
+           | (if ($v | type) == "string" and ($allowed | index($v)) != null then null
+              else "must be one of \($allowed | join("|"))" end)
+         elif $f.shape == "name" then
+           (if ($v | type) == "string" and ($v | test($f.pattern)) then null
+            else "must be a name matching \($f.pattern)" end)
+         elif $f.shape == "requirements" then
+           (if ($f.min_items | type) != "number" or ($f.separator | type) != "string" or ($f.separator == "")
+               or ($f.unique_items | type) != "boolean" or ($f.kinds | type) != "array"
+               or ($f.ref_pattern | type) != "string"
+              then "has a requirements rule this wv cannot judge (the policy projection is stale or incomplete)"
+            elif ($v | type) != "array" or ($v | length) < $f.min_items
+              then "must be a list of at least \($f.min_items) <kind>\($f.separator)<ref>"
+            elif $f.unique_items and ($v | unique | length) != ($v | length) then "must not repeat a requirement"
+            elif any($v[]; if type != "string" then true
+                     else . as $s | ($s | index($f.separator)) as $i
+                       | if $i == null then true
+                         elif ($f.kinds | index($s[:$i])) == null then true
+                         else ($s[($i + ($f.separator | length)):] | test($f.ref_pattern) | not) end
+                     end)
+              then "each item must be <kind>\($f.separator)<ref> with kind one of \($f.kinds | join("|"))"
+            else null end)
+         else "has a shape this wv cannot judge (\($f.shape))" end) as $why
+      | select($why != null)
+      | {field: $k, value: $v, reason: $why} ]
+    end;'
+
+# validate_metadata_hints <metadata-json> <source-label>
+# Refuse a metadata document that declares a scheduling hint outside its
+# contract shape. Only the keys in this document are judged, so an update of
+# another field leaves a node with a stored invalid hint writable (the queue
+# reports that node reconcile). The refusal names the catalogued error code
+# invalid_argument (contracts/error-catalog-v1.json) and the same
+# {field, value, reason} the queue facts carry. A judge that cannot run
+# refuses: it never lets an unjudged hint through.
+validate_metadata_hints() {
+    local errs
+    if [ -z "${WV_WORK_ORDER_POLICY_JSON:-}" ]; then
+        echo -e "${RED}Error: ${2:-metadata}: the work-order policy (scripts/lib/wv-work-order-policy.sh) is not loaded, so declared hints cannot be judged${NC}" >&2
+        return 1
+    fi
+    if ! errs=$(printf '%s' "$1" | jq -c --argjson policy "$WV_WORK_ORDER_POLICY_JSON" \
+            "$WV_DECLARED_HINTS_JQ wv_declared_hint_errors(\$policy)" 2>/dev/null); then
+        echo -e "${RED}Error: ${2:-metadata}: declared hints could not be judged (metadata is not JSON)${NC}" >&2
+        return 1
+    fi
+    [ "$errs" = "[]" ] && return 0
+    printf '%s\n' "$errs" | jq -r --arg src "${2:-metadata}" \
+        '.[] | "Error [invalid_argument]: \($src) \(.field) \(.reason) (got: \(.value | tojson))"' |
+        while IFS= read -r line; do echo -e "${RED}${line}${NC}" >&2; done
+    return 1
+}
+
+# wv_priority_patch_metadata <metadata-json> <source-label>
+# Echo a metadata document with its priority in the stored shape (wv-edfa89).
+# The generated column nodes.priority and every reader order by an integer
+# 0-4; a string sorted as text after every number. An integer 0-4 is kept,
+# "P0".."P4" becomes its integer (the weave_gh labels mapping), absent or null
+# is unchanged (null in a patch removes the key), anything else is refused.
+wv_priority_patch_metadata() {
+    local metadata="$1" source="${2:-metadata}" out got
+    if out=$(printf '%s' "$metadata" | jq -c '
+        if type != "object" or (has("priority") | not) or .priority == null then .
+        elif (.priority | type) == "number" and (.priority | floor) == .priority
+             and .priority >= 0 and .priority <= 4 then .
+        elif (.priority | type) == "string" and (.priority | test("^P[0-4]$"))
+            then .priority = (.priority[1:] | tonumber)
+        else error("priority") end' 2>/dev/null); then
+        printf '%s\n' "$out"
+        return 0
+    fi
+    got=$(printf '%s' "$metadata" | jq -c '.priority' 2>/dev/null || echo "?")
+    echo -e "${RED}Error: $source priority must be an integer 0-4 or one of P0|P1|P2|P3|P4 (got: $got)${NC}" >&2
+    return 1
 }
 
 # Node kinds (ontology S1, wv-f7dfd3). The authority is contracts/node-kinds-v1.json;
@@ -260,6 +361,7 @@ wv_kind_create_metadata() {
 _wv_reject_arg() {
     echo -e "${RED}Error: unknown argument '$2' for wv $1${NC}" >&2
     echo "Run 'wv $1 --help' for usage." >&2
+    _wv_validate_reason invalid_argument
     return 1
 }
 
@@ -376,6 +478,7 @@ validate_edge_type() {
             related|related_to|relates|see_also|mentions|refs)
                 echo -e "Hint: closest types are 'relates_to' and 'references'." >&2 ;;
         esac
+        _wv_validate_reason invalid_argument
         return 1
     fi
 

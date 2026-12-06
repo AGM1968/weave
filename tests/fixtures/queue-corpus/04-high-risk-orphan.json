@@ -1,0 +1,71 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "high-risk-orphan",
+  "shape": "high-risk-orphan-zero-impact",
+  "summary": "A high-risk node with no semantic edge, so computed impact is zero; and a low-risk orphan for contrast.",
+  "provenance": {
+    "observed": "2026-09-25",
+    "nodes": [
+      "wv-a118d6"
+    ],
+    "note": "shape before 2026-09-25, when it had no edge"
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-26",
+    "basis": "judge panel 180935b26 (docs/findings/judge-queue-labels-s0-2026-11-26) and owner rulings on Q5, Q8"
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-04001",
+        "text": "fix: the gate drops staged paths before selection",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "risk_level": "high"
+        }
+      },
+      {
+        "id": "wv-04002",
+        "text": "chore: rename a helper",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "risk_level": "low"
+        }
+      }
+    ],
+    "edges": []
+  },
+  "expected": {
+    "wv-04001": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "caveats": [
+        "high_risk_orphan"
+      ]
+    },
+    "wv-04002": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan"
+    }
+  }
+}

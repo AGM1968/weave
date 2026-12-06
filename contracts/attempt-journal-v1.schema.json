@@ -11,11 +11,7 @@
       "$comment": "The shared shape for a fact that could not be obtained. It is emitted instead of a guess, and it is never the empty string or a zero.",
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "provenance",
-        "reason",
-        "status"
-      ],
+      "required": ["provenance", "reason", "status"],
       "properties": {
         "status": {
           "const": "unavailable"
@@ -34,12 +30,7 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": [
-            "covers",
-            "format",
-            "kind",
-            "value"
-          ],
+          "required": ["covers", "format", "kind", "value"],
           "properties": {
             "kind": {
               "const": "composite_causal_identity"
@@ -68,22 +59,10 @@
       "$comment": "The call's policy provenance, stated explicitly on every completion. applicable_rules is what the policy contract says can decide inside this operation (contracts/policy-rules-v1.json, host_event scopes excluded); evaluated_rules is what this call recorded a verdict for. A call with no verdict is NOT an allow. countable is true only when the two sets are equal, the journal itself holds a verdict for every evaluated rule, and the call ran in evidence mode; state is then 'complete'. 'unavailable' means no applicable rule spoke, 'partial' that some did not, and 'inconsistent' that a verdict names a rule the contract does not apply here or the marker and journal disagree.",
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "applicable_rules",
-        "countable",
-        "evaluated_rules",
-        "reason",
-        "state",
-        "verdicts"
-      ],
+      "required": ["applicable_rules", "countable", "evaluated_rules", "reason", "state", "verdicts"],
       "properties": {
         "state": {
-          "enum": [
-            "complete",
-            "inconsistent",
-            "partial",
-            "unavailable"
-          ]
+          "enum": ["complete", "inconsistent", "partial", "unavailable"]
         },
         "countable": {
           "type": "boolean"
@@ -162,13 +141,7 @@
       "const": "weave.attempt-journal.v1"
     },
     "event": {
-      "enum": [
-        "call_completed",
-        "call_started",
-        "mutation_disposition",
-        "non_policy_refusal",
-        "policy_verdict"
-      ]
+      "enum": ["call_completed", "call_started", "mutation_disposition", "non_policy_refusal", "policy_verdict"]
     },
     "ts": {
       "type": "string",
@@ -180,10 +153,7 @@
     },
     "parent_call_id": {
       "$comment": "The enclosing wv call when this call was launched underneath another, null when it is a root. Nullable rather than absent: a reader must be able to distinguish a call with no parent from a writer that does not record parents.",
-      "type": [
-        "string",
-        "null"
-      ],
+      "type": ["string", "null"],
       "minLength": 1
     },
     "workflow_id": {
@@ -194,14 +164,7 @@
       "minLength": 1
     },
     "source": {
-      "enum": [
-        "agent",
-        "hook",
-        "mcp",
-        "shell",
-        "sync",
-        "test"
-      ]
+      "enum": ["agent", "hook", "mcp", "shell", "sync", "test"]
     },
     "repo_root": {
       "type": "string"
@@ -214,12 +177,7 @@
       "type": "string"
     },
     "evidence_class": {
-      "enum": [
-        "administrative",
-        "mutation_attempt",
-        "observation",
-        "unclassified"
-      ]
+      "enum": ["administrative", "mutation_attempt", "observation", "unclassified"]
     },
     "mutation_targets": {
       "type": "array",
@@ -248,12 +206,7 @@
       "$ref": "#/$defs/identity"
     },
     "disposition": {
-      "enum": [
-        "changed",
-        "complete",
-        "incomplete",
-        "unchanged"
-      ]
+      "enum": ["changed", "complete", "incomplete", "unchanged"]
     },
     "argv": {
       "type": "array",
@@ -273,18 +226,10 @@
       "minLength": 1
     },
     "decision": {
-      "enum": [
-        "advisory",
-        "allow",
-        "deny"
-      ]
+      "enum": ["advisory", "allow", "deny"]
     },
     "would_violate_invariant": {
-      "enum": [
-        "no",
-        "unknown",
-        "yes"
-      ]
+      "enum": ["no", "unknown", "yes"]
     },
     "bypass": {
       "$comment": "The flag or knob that overrode a condition the rule would otherwise have denied. Present only on a bypassed verdict, whose decision records what was allowed.",
@@ -295,52 +240,64 @@
       "type": "string"
     },
     "clause": {
-      "$comment": "The values a SQLite-owned close rule decided on, copied from the close receipt that the same write transaction evaluated (scripts/lib/wv-db.sh _policy_close_receipt_sql). It is the decision's own record, never a diagnosis re-derived after it, so a later change to thresholds or exemptions cannot alter it.",
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "threshold"
-      ],
-      "properties": {
-        "threshold": {
-          "type": "string",
-          "minLength": 1
+      "$comment": "The values a verdict decided on, as the deciding code recorded them: a close receipt, or a sync writer's refusal reason.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["threshold"],
+          "properties": {
+            "threshold": {
+              "type": "string",
+              "minLength": 1
+            },
+            "limit": {
+              "type": "number"
+            },
+            "actual": {
+              "type": "number"
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "state": {
+              "enum": ["red", "stale"]
+            },
+            "direction": {
+              "const": "deteriorating"
+            },
+            "reason": {
+              "enum": ["stale_attempt", "unattributed_file"]
+            }
+          },
+          "$comment": "The values a SQLite-owned close rule decided on, copied from the close receipt that the same write transaction evaluated (scripts/lib/wv-db.sh _policy_close_receipt_sql). It is the decision's own record, never a diagnosis re-derived after it, so a later change to thresholds or exemptions cannot alter it."
         },
-        "limit": {
-          "type": "number"
-        },
-        "actual": {
-          "type": "number"
-        },
-        "path": {
-          "type": "string",
-          "minLength": 1
-        },
-        "state": {
-          "enum": [
-            "red",
-            "stale"
-          ]
-        },
-        "direction": {
-          "const": "deteriorating"
-        },
-        "reason": {
-          "enum": [
-            "stale_attempt",
-            "unattributed_file"
-          ]
+        {
+          "$comment": "Why a state.sql writer refused a sync (wv-e4f7dc): scripts/lib/wv-delta.sh _wv_writer_fence_verdict for sync_state_writer_base, and the content guard in scripts/cmd/wv-cmd-data.sh _sync_floor_guard_ok for sync_shrink_floor, which joins its sorted classes with +.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["reason"],
+          "properties": {
+            "reason": {
+              "enum": [
+                "check_failed",
+                "compaction",
+                "dropped_committed",
+                "dropped_committed+reverted_close",
+                "load_failed",
+                "no_base_revision",
+                "reverted_close",
+                "unloaded_deltas"
+              ]
+            }
+          }
         }
-      }
+      ]
     },
     "category": {
       "$comment": "A refusal that is not a policy decision. The values are contracts/policy-rules-v1.json non_policy_categories; tests/test-policy-contract.sh keeps the two equal.",
-      "enum": [
-        "content_verification",
-        "expected_conflict",
-        "infrastructure_failure",
-        "input_validation"
-      ]
+      "enum": ["content_verification", "expected_conflict", "infrastructure_failure", "input_validation"]
     },
     "policy": {
       "$ref": "#/$defs/policy"
@@ -356,11 +313,7 @@
         "argv": {},
         "disposition": {}
       },
-      "required": [
-        "argv",
-        "disposition",
-        "event"
-      ]
+      "required": ["argv", "disposition", "event"]
     },
     {
       "$comment": "A gate that decided inside the call. rule, decision and would_violate_invariant are all required: E1 cannot count a mutation whose verdict names no rule or leaves the invariant question open.",
@@ -374,12 +327,7 @@
         "bypass": {},
         "clause": {}
       },
-      "required": [
-        "decision",
-        "event",
-        "rule",
-        "would_violate_invariant"
-      ]
+      "required": ["decision", "event", "rule", "would_violate_invariant"]
     },
     {
       "$comment": "A call refused for a reason that is not policy: malformed input, a lost race, or a failure to evaluate. Recorded so a refusal is never mistaken for a counterweight decision, and never for silence.",
@@ -390,11 +338,7 @@
         "category": {},
         "detail": {}
       },
-      "required": [
-        "category",
-        "detail",
-        "event"
-      ]
+      "required": ["category", "detail", "event"]
     },
     {
       "$comment": "What a mutation-class call did to durable state, derived from the two identities rather than declared.",
@@ -406,12 +350,7 @@
         "disposition": {},
         "exit_status": {}
       },
-      "required": [
-        "causal_identity_after",
-        "disposition",
-        "event",
-        "exit_status"
-      ]
+      "required": ["causal_identity_after", "disposition", "event", "exit_status"]
     },
     {
       "$comment": "The call ended. policy states the call's policy provenance explicitly, so no reader infers an allow from an absent verdict.",
@@ -425,14 +364,7 @@
         "exit_status": {},
         "policy": {}
       },
-      "required": [
-        "causal_identity_after",
-        "disposition",
-        "elapsed_ms",
-        "event",
-        "exit_status",
-        "policy"
-      ]
+      "required": ["causal_identity_after", "disposition", "elapsed_ms", "event", "exit_status", "policy"]
     }
   ]
 }

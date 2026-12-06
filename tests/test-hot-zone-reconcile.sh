@@ -13,7 +13,8 @@ export WV_CALL_SOURCE=test
 # Covers:
 #   - wv hotzone diff: identical copies exit 0; a divergent node exits 1 and
 #     names it with the fields that differ; usage errors exit 2
-#   - sync-only recovery loses an edit (the hazard the advice now guards)
+#   - sync-only recovery is refused by the state.sql writer fence and loses no
+#     edit (once the hazard the advice guarded; wv-e4f7dc)
 #   - the advised procedure (backup, diff, carry the missing change into the
 #     kept copy, sync it, remove the other) keeps both edits through a fresh load
 #   - the refusal messages (bash) require a backup and wv hotzone diff, and mark
@@ -259,13 +260,17 @@ sqlite3 "$B/brain.db" "UPDATE nodes SET updated_at = 100;"
 out=$("$WV" hotzone diff "$A/brain.db" "$B/brain.db"); rc=$?
 check "equal clocks compare identical" "0" "$rc"
 
+# Multi-zone placement, and so both refusals, is Linux's (wv-b831e3): macOS
+# has one zone, $TMPDIR/weave-<uid>, and never placed a graph in the Linux
+# zone names. Elsewhere the last block asserts that contract instead (wv-e6ca42).
+if [[ "${OSTYPE:-}" == linux* ]]; then
 echo "== the diff runs where placement is refused (wv-757de1)"
 # A repository whose database sits in both names of the /tmp zone: wv refuses
 # to run, and the advised diff must still run there, with no override.
 uid=$(id -u)
 C="$T/conflict"; mkdir -p "$C/repo"
 git -C "$C/repo" init -q
-CH=$(echo "$C/repo" | md5sum | cut -c1-8)
+CH=$(echo "$(cd "$C/repo" && pwd -P)" | md5sum | cut -c1-8)  # wv keys the canonical root (wv-e6ca42)
 Z="$C/z"; CN="$Z/tmp/weave-hotzone-$uid/$CH"; CL="$Z/tmp/weave-codex-$uid/$CH"
 (umask 077 && mkdir -p "$Z/tmp/weave-hotzone-$uid" "$Z/tmp/weave-codex-$uid" "$CN" "$CL")
 sqlite3 "$A/brain.db" ".backup '$CN/brain.db'"
@@ -293,14 +298,19 @@ check "the repository's placement is refused (one repo, two zones)" "1" "$rc"
 has "with the per-repository message" "has one in more than one hot zone" "$out"
 out=$(in_conflict hotzone diff "$CL/brain.db" "$Z/dev/shm/weave/$CH/brain.db"); rc=$?
 check "and the advised diff runs there too" "0" "$rc"
+fi
 
-echo "== sync-only recovery loses an edit (the old advice)"
+echo "== sync-only recovery is refused, and loses no edit (the old advice)"
+# The old advice let both syncs succeed and the second state.sql drop the
+# first copy's edit. Each copy now sees the other's published delta as one it
+# never loaded, so the state.sql writer fence refuses both syncs, and the
+# edits survive as deltas that a fresh load replays (wv-e4f7dc).
 fixture synconly; edit_both
 WV_HOT_ZONE="$A" "$WV" sync >/dev/null 2>&1; rc_a=$?
 WV_HOT_ZONE="$B" "$WV" sync >/dev/null 2>&1; rc_b=$?
-check "both syncs succeed" "0 0" "$rc_a $rc_b"
+check "both syncs are refused" "1 1" "$rc_a $rc_b"
 rm -rf "$A"
-check "yet after removing one copy only one edit survives" "legacy text|None" "$(node_state)"
+check "and after removing one copy a fresh load keeps both edits" "legacy text|kept" "$(node_state)"
 
 echo "== the advised procedure keeps both edits"
 fixture advised; edit_both
@@ -318,6 +328,7 @@ WV_HOT_ZONE="$B" "$WV" sync >/dev/null 2>&1
 rm -rf "$A"
 check "after removing the other copy, both edits survive a fresh load" "legacy text|kept" "$(node_state)"
 
+if [[ "${OSTYPE:-}" == linux* ]]; then
 echo "== the refusals require a backup and a diff (bash)"
 R="$T/msg"; uid=$(id -u)
 N="$R/tmp/weave-hotzone-$uid"; L="$R/tmp/weave-codex-$uid"
@@ -338,6 +349,17 @@ has "per-repository refusal names both copies" "has one in more than one hot zon
 has "and requires a .backup" "\".backup '<file>'\" (never cp)" "$out"
 has "and wv hotzone diff" "wv hotzone diff <copy you keep> <other copy>" "$out"
 lacks "and no longer says keep the one you have been using" "Keep the one you have been using" "$out"
+else
+echo "== one temp-directory zone off Linux: copies under the Linux zone names are not this platform's"
+uid=$(id -u)
+R="$T/msg2"; rr="$T/msg2-repo"; rh=$(bash -c 'source "$1"; _hot_zone_repo_hash "$2"' _ "$RESOLVER" "$rr")
+(umask 077 && mkdir -p "$R/tmp/weave-codex-$uid/$rh" "$R/dev/shm/weave/$rh")
+printf 'x' > "$R/tmp/weave-codex-$uid/$rh/brain.db"; printf 'x' > "$R/dev/shm/weave/$rh/brain.db"
+out=$(WV_TEST_MODE=1 WV_TEST_HOT_ZONE_ROOT="$R" bash -c 'source "$1"; resolve_hot_zone "$2"' _ "$RESOLVER" "$rr" 2>/dev/null); rc=$?
+check "the temp-directory zone is chosen, with no refusal" "0" "$rc"
+tmpz="${TMPDIR:-/tmp}"; tmpz="${tmpz%/}"
+check "...under the test root" "$R$tmpz/weave-$uid" "$out"
+fi
 
 echo ""
 echo "Results: $pass/$run passed"

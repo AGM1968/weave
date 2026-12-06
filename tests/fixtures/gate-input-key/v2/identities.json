@@ -1,0 +1,425 @@
+{
+  "format": "weave.gate-input-key-golden.v2",
+  "contract": "contracts/gate-input-key-v2.json",
+  "cases": [
+    {
+      "name": "whole-tree-precommit",
+      "why": "the common shape: no declared scope, auto mode, history not kept",
+      "identity": {
+        "key_version": 2,
+        "execution_mode": "frozen",
+        "context": "precommit",
+        "maps": [
+          "100644 blob 1111111111111111111111111111111111111111",
+          "100644 blob 2222222222222222222222222222222222222222"
+        ],
+        "invoking": {
+          "scripts/wv": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "scripts/lib/wv-gate-pool.sh": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "scripts/hooks/absent.sh": null
+        },
+        "router_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "backend": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "platform": [
+          "Linux",
+          "x86_64"
+        ],
+        "policy": {
+          "commands": {
+            "wv": "scripts/wv"
+          },
+          "environment": {
+            "keep": [
+              "LANG",
+              "TZ"
+            ],
+            "set": {
+              "PYTHONNOUSERSITE": "1"
+            },
+            "unset": [
+              "PYTHON*"
+            ]
+          },
+          "executor": [],
+          "history": "base",
+          "history_declared": false,
+          "recipes": [],
+          "tools": [
+            "bash",
+            "git",
+            "python3"
+          ]
+        },
+        "tools": {
+          "bash": {
+            "path": "/usr/bin/bash",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "version": "GNU bash, version 5.2.37",
+            "version_exit": "0"
+          },
+          "git": {
+            "path": "/usr/bin/git",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "version": "git version 2.47.3",
+            "version_exit": "0"
+          },
+          "python3": {
+            "path": "/usr/bin/python3",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "version": "Python 3.13.5",
+            "version_exit": "0"
+          }
+        },
+        "environment_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "inputs": {
+          "tree_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "graph_state": false,
+          "also": {
+            "tests/test-a.sh": "100755 blob 3333333333333333333333333333333333333333"
+          }
+        },
+        "history": null,
+        "timeout": 1800,
+        "declaration": "100644 blob 4444444444444444444444444444444444444444"
+      },
+      "key": "snapshot-v2:72cb194602a0c0cf597c43a402e71797896f6a84bd250b2ce659452124ab2f11"
+    },
+    {
+      "name": "whole-tree-prepush",
+      "why": "the context rule: only context differs from whole-tree-precommit, so the key must differ (wv-c102e3)",
+      "identity": {
+        "key_version": 2,
+        "execution_mode": "frozen",
+        "context": "prepush",
+        "maps": [
+          "100644 blob 1111111111111111111111111111111111111111",
+          "100644 blob 2222222222222222222222222222222222222222"
+        ],
+        "invoking": {
+          "scripts/wv": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "scripts/lib/wv-gate-pool.sh": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "scripts/hooks/absent.sh": null
+        },
+        "router_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "backend": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "platform": [
+          "Linux",
+          "x86_64"
+        ],
+        "policy": {
+          "commands": {
+            "wv": "scripts/wv"
+          },
+          "environment": {
+            "keep": [
+              "LANG",
+              "TZ"
+            ],
+            "set": {
+              "PYTHONNOUSERSITE": "1"
+            },
+            "unset": [
+              "PYTHON*"
+            ]
+          },
+          "executor": [],
+          "history": "base",
+          "history_declared": false,
+          "recipes": [],
+          "tools": [
+            "bash",
+            "git",
+            "python3"
+          ]
+        },
+        "tools": {
+          "bash": {
+            "path": "/usr/bin/bash",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "version": "GNU bash, version 5.2.37",
+            "version_exit": "0"
+          },
+          "git": {
+            "path": "/usr/bin/git",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "version": "git version 2.47.3",
+            "version_exit": "0"
+          },
+          "python3": {
+            "path": "/usr/bin/python3",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "version": "Python 3.13.5",
+            "version_exit": "0"
+          }
+        },
+        "environment_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "inputs": {
+          "tree_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "graph_state": false,
+          "also": {
+            "tests/test-a.sh": "100755 blob 3333333333333333333333333333333333333333"
+          }
+        },
+        "history": null,
+        "timeout": 1800,
+        "declaration": "100644 blob 4444444444444444444444444444444444444444"
+      },
+      "key": "snapshot-v2:cf0b6f3cad4a6dd2858e0dedd20e44dcc20f4c8c16ca6b2ada5ae705f96ceb38"
+    },
+    {
+      "name": "scoped-inputs-with-history",
+      "why": "a declared scope with an absent path, and history kept",
+      "identity": {
+        "key_version": 2,
+        "execution_mode": "frozen",
+        "context": "precommit",
+        "maps": [
+          "100644 blob 1111111111111111111111111111111111111111",
+          "100644 blob 2222222222222222222222222222222222222222"
+        ],
+        "invoking": {
+          "scripts/wv": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "scripts/lib/wv-gate-pool.sh": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "scripts/hooks/absent.sh": null
+        },
+        "router_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "backend": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "platform": [
+          "Linux",
+          "x86_64"
+        ],
+        "policy": {
+          "commands": {
+            "wv": "scripts/wv"
+          },
+          "environment": {
+            "keep": [
+              "LANG",
+              "TZ"
+            ],
+            "set": {
+              "PYTHONNOUSERSITE": "1"
+            },
+            "unset": [
+              "PYTHON*"
+            ]
+          },
+          "executor": [],
+          "history": "base",
+          "history_declared": true,
+          "recipes": [],
+          "tools": [
+            "bash",
+            "git",
+            "python3"
+          ]
+        },
+        "tools": {
+          "bash": {
+            "path": "/usr/bin/bash",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "version": "GNU bash, version 5.2.37",
+            "version_exit": "0"
+          },
+          "git": {
+            "path": "/usr/bin/git",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "version": "git version 2.47.3",
+            "version_exit": "0"
+          },
+          "python3": {
+            "path": "/usr/bin/python3",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "version": "Python 3.13.5",
+            "version_exit": "0"
+          }
+        },
+        "environment_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "inputs": {
+          "scripts/lib/wv-x.sh": "100644 blob 5555555555555555555555555555555555555555",
+          "tests/test-a.sh": "100755 blob 3333333333333333333333333333333333333333",
+          "docs/absent.md": null
+        },
+        "history": "6666666666666666666666666666666666666666",
+        "timeout": 1800,
+        "declaration": "100644 blob 4444444444444444444444444444444444444444"
+      },
+      "key": "snapshot-v2:cc7a6bc662c3d656b55ac06c710070981b81797bb89416c8ff2203ee5b6e62e4"
+    },
+    {
+      "name": "non-ascii-and-control",
+      "why": "escaping and key order: U+FF61 sorts before U+1D11E by code point but after it by UTF-16 code unit",
+      "identity": {
+        "key_version": 2,
+        "execution_mode": "frozen",
+        "context": "precommit",
+        "maps": [
+          "100644 blob 1111111111111111111111111111111111111111",
+          "100644 blob 2222222222222222222222222222222222222222"
+        ],
+        "invoking": {
+          "scripts/wv": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "scripts/lib/wv-gate-pool.sh": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "scripts/hooks/absent.sh": null
+        },
+        "router_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "backend": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "platform": [
+          "Linux",
+          "x86_64"
+        ],
+        "policy": {
+          "commands": {
+            "wv": "scripts/wv"
+          },
+          "environment": {
+            "keep": [
+              "LANG",
+              "TZ"
+            ],
+            "set": {
+              "PYTHONNOUSERSITE": "1"
+            },
+            "unset": [
+              "PYTHON*"
+            ]
+          },
+          "executor": [],
+          "history": "base",
+          "history_declared": false,
+          "recipes": [],
+          "tools": [
+            "bash",
+            "git",
+            "python3"
+          ]
+        },
+        "tools": {
+          "bash": {
+            "path": "/usr/bin/bash",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "version": "line one\nline\ttwo \"quoted\" back\\slash \u0001 é 𝄞",
+            "version_exit": "0"
+          },
+          "git": {
+            "path": "/usr/bin/git",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "version": "git version 2.47.3",
+            "version_exit": "0"
+          },
+          "python3": {
+            "path": "/usr/bin/python3",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "version": "Python 3.13.5",
+            "version_exit": "0"
+          }
+        },
+        "environment_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "inputs": {
+          "tree_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "graph_state": false,
+          "also": {
+            "tests/café.sh": "100644 blob 7777777777777777777777777777777777777777",
+            "tests/｡.sh": "100644 blob 8888888888888888888888888888888888888888",
+            "tests/𝄞.sh": "100644 blob 9999999999999999999999999999999999999999"
+          }
+        },
+        "history": null,
+        "timeout": 1800,
+        "declaration": "100644 blob 4444444444444444444444444444444444444444"
+      },
+      "key": "snapshot-v2:cd4abea14b379f259fc01eb6737bd0f627e0bbad651abc56e98b7801f18af191"
+    },
+    {
+      "name": "legacy-policy",
+      "why": "frozen mode without a declaration: catalog hash, a recipe, an executor, no timeout, no test map",
+      "identity": {
+        "key_version": 2,
+        "execution_mode": "frozen",
+        "context": "precommit",
+        "maps": [
+          null
+        ],
+        "invoking": {
+          "scripts/wv": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "scripts/lib/wv-gate-pool.sh": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "scripts/hooks/absent.sh": null
+        },
+        "router_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "backend": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "platform": [
+          "Linux",
+          "x86_64"
+        ],
+        "policy": {
+          "commands": {
+            "wv": "scripts/wv"
+          },
+          "environment": {
+            "keep": [
+              "LANG",
+              "TZ"
+            ],
+            "set": {
+              "PYTHONNOUSERSITE": "1"
+            },
+            "unset": [
+              "PYTHON*"
+            ]
+          },
+          "executor": [
+            "bash",
+            "{suite}"
+          ],
+          "history": "base",
+          "history_declared": false,
+          "recipes": [
+            {
+              "name": "venv",
+              "tools": [
+                "python3"
+              ]
+            }
+          ],
+          "tools": [
+            "bash",
+            "git",
+            "python3"
+          ],
+          "catalog_sha256": "9999999999999999999999999999999999999999999999999999999999999999"
+        },
+        "tools": {
+          "bash": {
+            "path": "/usr/bin/bash",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "version": "GNU bash, version 5.2.37",
+            "version_exit": "0"
+          },
+          "git": {
+            "path": "/usr/bin/git",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "version": "git version 2.47.3",
+            "version_exit": "0"
+          },
+          "python3": {
+            "path": "/usr/bin/python3",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "version": "Python 3.13.5",
+            "version_exit": "0"
+          }
+        },
+        "environment_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "inputs": {
+          "tree_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "graph_state": false,
+          "also": {
+            "tests/test-a.sh": "100755 blob 3333333333333333333333333333333333333333"
+          }
+        },
+        "history": null,
+        "timeout": null
+      },
+      "key": "snapshot-v2:ffcddbb558eabd777ddd84de518ea77b92e1f131fbcd75417db5794bb75d8419"
+    }
+  ]
+}

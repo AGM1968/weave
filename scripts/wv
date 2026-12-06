@@ -140,6 +140,8 @@ if [ "${1:-}" = "hotzone" ] && [ "${2:-}" = "migrate" ]; then
 fi
 source "$WV_LIB_DIR/lib/wv-config.sh"
 source "$WV_LIB_DIR/lib/wv-db.sh"
+source "$WV_LIB_DIR/lib/wv-work-order-policy.sh"
+source "$WV_LIB_DIR/lib/wv-ready-facts.sh"
 source "$WV_LIB_DIR/lib/wv-validate.sh"
 source "$WV_LIB_DIR/lib/wv-cache.sh"
 source "$WV_LIB_DIR/lib/wv-journal.sh"
@@ -300,6 +302,7 @@ _wv_dispatch() {
         delete)     _resolve_first_id cmd_delete "$@" ;;
         work)   _resolve_first_id cmd_work "$@" ;;
         ready)  cmd_ready "$@" ;;
+        queue)  cmd_queue "$@" ;;
         list)   cmd_list "$@" ;;
         show)   _resolve_first_id cmd_show "$@" ;;
         status) cmd_status "$@" ;;
@@ -356,6 +359,7 @@ _wv_dispatch() {
         self-update)     cmd_self_update "$@" ;;
         uninstall)       cmd_uninstall "$@" ;;
         recover)         cmd_recover "$@" ;;
+        hold)            cmd_hold "$@" ;;
         selftest)        cmd_selftest "$@" ;;
         mcp-status)      cmd_mcp_status "$@" ;;
         health)          cmd_health "$@" ;;
@@ -510,8 +514,9 @@ main() {
 # ═══════════════════════════════════════════════════════════════════════════
 # When WV_CALL_LOG is set, each invocation appends one JSONL line:
 #   {"ts":<epoch>,"cmd":"wv <subcmd>","stdout_bytes":<n>,"stderr_bytes":<n>,"elapsed_ms":<n>,
-#    "source":<src>,"call_id":<id>,"workflow_id":<id>,"trace_id":<id>,"repo_root":<path>,"exit_status":<n>,
-#    "argv":[<normalized args>],"graph_identity_before":<obj>,"graph_identity_after":<obj>,
+#    "source":<src>,"harness":<label>,"model":<id|unknown|invalid>,"call_id":<id>,"workflow_id":<id>,"trace_id":<id>,"repo_root":<path>,"exit_status":<n>,
+#    "reason":<catalog code|null>,"outcome_class":<success|usage|not_found|policy|transient|internal|unclassified>,
+#    "error_catalog":"sha256:<contracts/error-catalog-v1.json>","argv":[<normalized args>],"graph_identity_before":<obj>,"graph_identity_after":<obj>,
 #    "policy_revision":<obj>}
 #
 # source values: "agent" (harness-attested direct model tool call — Claude Code via
@@ -1037,24 +1042,23 @@ SQL
     # explicit incomplete attempt rather than silence.
     wv_attempt_emit call_started disposition=incomplete "argv:=$_wv_argv" || exit 1
 
-    _wv_out=$(mktemp -t wv-calllog-XXXXXX)
-    _wv_err=$(mktemp -t wv-calllog-err-XXXXXX)
+    _wv_out=$(mktemp "${TMPDIR:-/tmp}/wv-calllog-XXXXXX")
+    _wv_err=$(mktemp "${TMPDIR:-/tmp}/wv-calllog-err-XXXXXX")
+    # This call's own reason file (wv-9c3fdd): wv_call_reason writes the
+    # catalog code a failing site names, from this shell or any process under
+    # it. Exported per call, so a nested wv names its own and cannot write
+    # into this call's row; removed in _wv_finalize, so no later call reads it.
+    export WV_CALL_REASON_FILE="$_wv_out.reason"
 
     # Size-bounded rotation for the analytics log. Without it the file only ever
     # grows -- 401MB and 649k lines by 2026-09 on the first host to enable it,
     # with no rotation anywhere in the tree -- and every reader pays for the
     # whole history. One previous generation is kept, so the bound on disk is
-    # twice WV_CALL_LOG_MAX_BYTES. Best-effort like the append it guards: a
-    # failed rotation must never fail the command that triggered it, and two
-    # racing rotations at worst discard one generation of analytics.
+    # twice WV_CALL_LOG_MAX_BYTES. The rule is wv_log_rotate's, the one the
+    # attempt journal and hook observations share (wv-5b58b5): best effort, it
+    # never fails the command that triggered it.
     _wv_rotate_call_log() {
-        local max="${WV_CALL_LOG_MAX_BYTES:-67108864}"
-        case "$max" in ''|*[!0-9]*) return 0 ;; esac
-        [ "$max" -gt 0 ] || return 0
-        local size
-        size=$(wv_stat size "$WV_CALL_LOG") || return 0
-        [ "$size" -gt "$max" ] || return 0
-        mv -f "$WV_CALL_LOG" "$WV_CALL_LOG.1" 2>/dev/null || return 0
+        wv_log_rotate "$WV_CALL_LOG" "${WV_CALL_LOG_MAX_BYTES:-67108864}"
     }
 
     # Everything after dispatch runs from an EXIT trap, not after `main` returns.
@@ -1076,6 +1080,25 @@ SQL
         _wv_stdout_bytes=$(wc -c < "$_wv_out" 2>/dev/null || echo 0)
         _wv_stderr_bytes=$(wc -c < "$_wv_err" 2>/dev/null || echo 0)
         rm -f "$_wv_out" "$_wv_err"
+        # Outcome class, derived here and only here from the catalog block in
+        # wv-attempt-journal.sh (wv-9c3fdd). Exit 0 is success with no reason
+        # whatever a step recorded; a failure with no reason, or a code the
+        # catalog does not list, is unclassified. Best effort: nothing here
+        # can change the exit code.
+        _wv_reason_json="null"
+        _wv_outcome_class="success"
+        if [ "$_wv_exit" -ne 0 ]; then
+            _wv_outcome_class="unclassified"
+            _wv_reason=""
+            { IFS= read -r _wv_reason < "$WV_CALL_REASON_FILE"; } 2>/dev/null || true
+            case "$_wv_reason" in ''|*[!a-z_]*) _wv_reason="" ;; esac
+            if [ -n "$_wv_reason" ]; then
+                _wv_reason_json="\"$_wv_reason\""
+                _wv_outcome_class=$(_wv_error_class "$_wv_reason" 2>/dev/null) || _wv_outcome_class="unclassified"
+                [ -n "$_wv_outcome_class" ] || _wv_outcome_class="unclassified"
+            fi
+        fi
+        rm -f "$WV_CALL_REASON_FILE" 2>/dev/null || true
 
         # What a mutation-class call did to durable state, derived from the two
         # identities rather than declared. A failed call that moved the identity
@@ -1121,11 +1144,15 @@ SQL
         _wv_gate_pool_json=""
         [ -n "${WV_GATE_POOL_TAG:-}" ] &&
             _wv_gate_pool_json=",\"gate_pool\":\"$(_wv_json_escape "$WV_GATE_POOL_TAG")\""
+        # harness and model (wv-e83476) come from wv_telemetry_identity, their one
+        # definition; resolved only when the log is on, after elapsed_ms is taken.
+        # A path that never loaded the resolver records unknown, never drops the line.
+        [[ -n "${WV_CALL_LOG:-}" ]] && { declare -F wv_telemetry_identity >/dev/null && wv_telemetry_identity; }
         [[ -n "${WV_CALL_LOG:-}" ]] &&
         # Braced group: stderr is silenced before the >> open is attempted, so an
         # unwritable log path (read-only FS, missing dir) cannot leak bash errors.
-        { printf '{"ts":%s,"cmd":"wv %s","stdout_bytes":%d,"stderr_bytes":%d,"elapsed_ms":%d,"source":"%s","call_id":"%s","parent_call_id":%s,"workflow_id":"%s","trace_id":"%s","repo_root":"%s","exit_status":%d,"argv":%s,"graph_identity_before":%s,"graph_identity_after":%s,"policy_revision":%s%s}\n' \
-            "$_wv_ts_epoch" "$(_wv_json_escape "$_wv_cmd")" "$_wv_stdout_bytes" "$_wv_stderr_bytes" "$_wv_elapsed" "$(_wv_json_escape "$_wv_source")" "$(_wv_json_escape "$_wv_call_id")" "$_wv_parent_json" "$(_wv_json_escape "$_wv_workflow_id")" "$(_wv_json_escape "$_wv_trace_id")" "$(_wv_json_escape "$_wv_repo_root")" "$_wv_exit" "$_wv_argv" "$_wv_graph_before" "$_wv_graph_after" "$_wv_policy_revision" "$_wv_gate_pool_json" \
+        { printf '{"ts":%s,"cmd":"wv %s","stdout_bytes":%d,"stderr_bytes":%d,"elapsed_ms":%d,"source":"%s","harness":"%s","model":"%s","call_id":"%s","parent_call_id":%s,"workflow_id":"%s","trace_id":"%s","repo_root":"%s","exit_status":%d,"reason":%s,"outcome_class":"%s","error_catalog":"sha256:%s","argv":%s,"graph_identity_before":%s,"graph_identity_after":%s,"policy_revision":%s%s}\n' \
+            "$_wv_ts_epoch" "$(_wv_json_escape "$_wv_cmd")" "$_wv_stdout_bytes" "$_wv_stderr_bytes" "$_wv_elapsed" "$(_wv_json_escape "$_wv_source")" "$(_wv_json_escape "${_WV_TEL_HARNESS:-unknown}")" "$(_wv_json_escape "${_WV_TEL_MODEL:-unknown}")" "$(_wv_json_escape "$_wv_call_id")" "$_wv_parent_json" "$(_wv_json_escape "$_wv_workflow_id")" "$(_wv_json_escape "$_wv_trace_id")" "$(_wv_json_escape "$_wv_repo_root")" "$_wv_exit" "$_wv_reason_json" "$_wv_outcome_class" "${WV_ERROR_CATALOG_IDENTITY:-unknown}" "$_wv_argv" "$_wv_graph_before" "$_wv_graph_after" "$_wv_policy_revision" "$_wv_gate_pool_json" \
             >> "$WV_CALL_LOG"; } 2>/dev/null || true
         return "$rc"
     }
@@ -1149,5 +1176,9 @@ SQL
     _wv_exit=$?
     exit "$_wv_exit"
 else
+    # No wrapper, so no row for this call: an inherited reason file belongs to
+    # the wv that launched this one, and a reason written there would land in
+    # that call's row (wv-9c3fdd).
+    unset WV_CALL_REASON_FILE
     main "$@"
 fi

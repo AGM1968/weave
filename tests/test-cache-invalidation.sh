@@ -261,44 +261,29 @@ test_cmd_prune_invalidation() {
     # Complete old node
     "$WV" "done" "$old_node" --skip-verification >/dev/null 2>&1
 
-    # Artificially age the node
-    # Database is at $WV_HOT_ZONE/brain.db (tmpfs location)
-    local hot_zone
-    hot_zone=$(find /dev/shm -maxdepth 1 -type d -name "weave*" 2>/dev/null | sed -n 1p)
-    if [ -z "$hot_zone" ]; then
-        echo -e "${YELLOW}⊘${NC} Skipping prune test - cannot find hot zone in /dev/shm"
-        return
-    fi
+    # Artificially age the node, in this suite's own graph: setup_test_env sets
+    # the hot zone. A search of /dev/shm for "weave*" found the shared base
+    # directory, never a zone, so this test skipped on Linux; on a Mac, which
+    # has no /dev/shm, the failed find ended the suite (wv-f0666b).
+    local db_path="$WV_HOT_ZONE/brain.db"
+    assert_equals "yes" "$([ -f "$db_path" ] && echo yes || echo no)" "the suite's graph is at its hot zone ($db_path)"
+    [ -f "$db_path" ] || return 0
 
-    local db_path="$hot_zone/brain.db"
-    if [ ! -f "$db_path" ]; then
-        echo -e "${YELLOW}⊘${NC} Skipping prune test - cannot find database at $db_path"
-        return
-    fi
+    sqlite3 "$db_path" "UPDATE nodes SET updated_at='2020-01-01 00:00:00' WHERE id='$old_node';"
 
-    sqlite3 "$db_path" "UPDATE nodes SET updated_at='2020-01-01 00:00:00' WHERE id='$old_node';" 2>/dev/null
+    # The dependent's context names the done blocker and is cached by this
+    # read; the prune must drop that cached copy. A blocker count read 0 on
+    # both sides once the blocker was done, so it passed whatever prune did.
+    local before_refs after_refs
+    before_refs=$("$WV" context "$dep_node" --json | jq --arg id "$old_node" '[.. | strings | select(. == $id)] | length')
+    assert_equals "1" "$before_refs" "before prune, the cached context names the done blocker"
 
-    # Get context before prune (should include old blocker)
-    local before_blockers
-    before_blockers=$("$WV" context "$dep_node" --json | jq -r '.blockers | length')
-
-    # Prune old nodes
     "$WV" prune --age=1h >/dev/null 2>&1
+    assert_equals "absent" "$("$WV" show "$old_node" >/dev/null 2>&1 && echo present || echo absent)" \
+        "prune removed the aged done node"
 
-    # Get context after prune
-    local after_blockers
-    after_blockers=$("$WV" context "$dep_node" --json | jq -r '.blockers | length')
-
-    # After prune, old blocker should be gone (or show as done)
-    # The key test is that cache was invalidated and query ran fresh
-    if [ "$after_blockers" -lt "$before_blockers" ] || [ "$after_blockers" -eq 0 ]; then
-        assert_equals "true" "true" "Cache invalidated after prune (blocker count changed or is 0)"
-    else
-        # Check if the blocker still exists but was just completed
-        local blocker_exists
-        blocker_exists=$("$WV" show "$old_node" 2>/dev/null | grep -c "^ID:" || echo "0")
-        assert_equals "0" "$blocker_exists" "Old node was pruned (no longer exists)"
-    fi
+    after_refs=$("$WV" context "$dep_node" --json | jq --arg id "$old_node" '[.. | strings | select(. == $id)] | length')
+    assert_equals "0" "$after_refs" "after prune, the context no longer names it (cache invalidated)"
 }
 
 # Test 6: Cache files are actually created and removed
@@ -550,6 +535,31 @@ test_context_cache_same_second_change() {
     python3 -I -c 'import os, sys; t = float(sys.argv[1]); os.utime(sys.argv[2], (t, t))' "$s" "$cache"
     assert_equals "1" "$("$WV" context "$a" --json 2>/dev/null | jq '.contradictions | length')" \
         "a contradiction added in the cache's own second appears in the pack"
+}
+
+test_guard_pack_reuses_only_a_fresh_richer_pack() {
+    echo ""
+    echo "Test 8g: the guard pack is answered by a fresh discover pack, never a stale one (wv-56d7cc)"
+    echo "=========================================================================================="
+
+    setup_test_env
+    local a b dir s
+    a=$("$WV" add "Guard node A" --force 2>/dev/null | grep -oE 'wv-[0-9a-f]{6}' | sed -n 1p)
+    b=$("$WV" add "Guard node B" --force 2>/dev/null | grep -oE 'wv-[0-9a-f]{6}' | sed -n 1p)
+    dir="$WV_HOT_ZONE/context_cache"
+    "$WV" context "$a" --json --mode=discover >/dev/null 2>&1
+    sleep 1
+    assert_equals "0" "$("$WV" context "$a" --json --mode=guard 2>/dev/null | jq '.contradictions | length')" \
+        "a fresh discover pack answers the guard"
+    assert_equals "no" "$([ -f "$dir/${a}-guard-v4.json" ] && echo yes || echo no)" \
+        "...without building a guard pack of its own"
+    # A change the cache predates, made without the write path's eviction.
+    s=$(date +%s)
+    python3 -I -c 'import os, sys; t = float(sys.argv[1]); os.utime(sys.argv[2], (t, t))' "$((s - 5))" "$dir/${a}-discover-v4.json"
+    sqlite3 "$("$WV" hotzone --db)" "INSERT INTO edges(source,target,type,weight,created_at) VALUES('$b','$a','contradicts',1.0,CURRENT_TIMESTAMP);
+                      UPDATE nodes SET updated_at = datetime($s, 'unixepoch') WHERE id = '$b';"
+    assert_equals "1" "$("$WV" context "$a" --json --mode=guard 2>/dev/null | jq '.contradictions | length')" \
+        "a stale discover pack does not answer the guard: the new contradiction is seen"
 }
 
 test_run_cache_equal_timestamp_is_stale() {
@@ -1106,6 +1116,7 @@ main() {
     test_run_cache_keys_on_head
     test_run_cache_keys_on_environment
     test_context_cache_same_second_change
+    test_guard_pack_reuses_only_a_fresh_richer_pack
     test_run_cache_equal_timestamp_is_stale
     test_impact_cache_invalidated_by_unlink
     test_needs_sync_sees_deletion

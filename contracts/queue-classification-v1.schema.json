@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "weave.queue-classification.v1",
+  "$comment": "Queue classification document (wv-eae56f, queue S2a of the work-order proposal wv-c918c4). One item per node of a weave.queue-facts.v1 document, with a disposition, a work class and a leverage on three separate axes and the reasons behind them; no order (S2b). Emitted by wv_queue_classify_json (scripts/lib/wv-ready-facts.sh). Reason codes are the facts vocabulary (contracts/queue-facts-v1.schema.json) plus the classification codes, which name the fact an axis value was read from when no diagnostic supplies it.",
+  "$defs": {
+    "node_id": {
+      "type": "string",
+      "pattern": "^wv-[a-f0-9]{4,6}$"
+    },
+    "reason": {
+      "type": "object",
+      "required": ["applies_to", "code", "confidence", "evidence", "source"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "active_deferral",
+            "all_children_done_parent_open",
+            "approval_required",
+            "claimed_by_live_other",
+            "claimed_by_other",
+            "claimed_by_other_liveness_unknown",
+            "claimed_by_own_earlier_session",
+            "claimed_by_self",
+            "competing_open_plans",
+            "container_has_open_children",
+            "directly_unblocks",
+            "environment_unavailable",
+            "environment_unknown",
+            "formal_blocker",
+            "high_risk_orphan",
+            "implementation_commits_exist",
+            "invalid_metadata_shape",
+            "kind_not_ready_work",
+            "missing_done_criteria",
+            "missing_semantic_edge",
+            "overlap_candidate",
+            "path_to_priority_root",
+            "reserved_slot",
+            "source_in_evidence_closure",
+            "superseded_open",
+            "suspicious_criteria_cardinality",
+            "text_says_blocked_without_edge",
+            "unmapped_test_cost",
+            "declared_work_class",
+            "kind_decision",
+            "no_open_children_or_unblocks",
+            "no_precedence_rule",
+            "no_semantic_edge",
+            "work_class_unknown"
+          ]
+        },
+        "confidence": {
+          "enum": ["high", "medium", "low"]
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "applies_to": {
+          "type": "array",
+          "items": {
+            "enum": ["disposition", "work_class", "leverage", "order.direct_unblocks", "order.evidence_stage"]
+          }
+        },
+        "evidence": {
+          "type": "object"
+        }
+      }
+    },
+    "item": {
+      "type": "object",
+      "required": ["caveats", "disposition", "leverage", "node_id", "reasons", "work_class"],
+      "additionalProperties": false,
+      "properties": {
+        "node_id": {
+          "$ref": "#/$defs/node_id"
+        },
+        "disposition": {
+          "enum": ["runnable", "coordinate", "blocked", "reconcile", "container", "deferred"]
+        },
+        "work_class": {
+          "enum": [
+            "decision",
+            "implementation",
+            "verification",
+            "evidence",
+            "publication",
+            "closure",
+            "campaign",
+            "unknown"
+          ]
+        },
+        "leverage": {
+          "enum": ["leaf", "unblocker", "root", "container", "orphan"]
+        },
+        "reasons": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/reason"
+          }
+        },
+        "caveats": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reason"
+          }
+        }
+      }
+    }
+  },
+  "type": "object",
+  "required": ["actor", "items", "schema"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "weave.queue-classification.v1"
+    },
+    "actor": {
+      "type": "object",
+      "required": ["id", "legacy", "roles", "session"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": ["string", "null"]
+        },
+        "session": {
+          "type": ["string", "null"]
+        },
+        "legacy": {
+          "type": ["string", "null"]
+        },
+        "roles": {
+          "$comment": "The approval roles the repository configuration names this actor as holding (approvers in .weave/work-order.json, S3b wv-df53b7); empty when it names none.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/item"
+      }
+    }
+  }
+}

@@ -1,6 +1,6 @@
 {
   "schema": "weave.policy-rules.v1",
-  "contract_version": "1.14.0",
+  "contract_version": "1.15.0",
   "references": {
     "capability_registry": "contracts/command-capabilities.json",
     "verdict_schema": "contracts/policy-v1.schema.json",
@@ -145,6 +145,20 @@
         "operation": "findings",
         "suboperation": "promote",
         "reason": "Derives or promotes records from existing graph state; no declared rule refuses it."
+      },
+      {
+        "operation": "hold",
+        "reason": "Writes or reads the pinned-run hold file under the git directory, outside the graph; it decides only whether Weave's own commits wait, no declared rule refuses it, and a bad --pid is input validation."
+      },
+      {
+        "operation": "hold",
+        "suboperation": "pin",
+        "reason": "Writes or reads the pinned-run hold file under the git directory, outside the graph; it decides only whether Weave's own commits wait, no declared rule refuses it, and a bad --pid is input validation."
+      },
+      {
+        "operation": "hold",
+        "suboperation": "release",
+        "reason": "Removes the hold file, then runs wv sync as a side effect: the sync's guards (sync_shrink_floor, sync_state_writer_base) still run and a refusal fails the release, but it is not a counted decision of this call (wv-15422b). Only an explicit wv sync records those verdicts."
       },
       {
         "operation": "hook",
@@ -924,10 +938,36 @@
           "path": "scripts/cmd/wv-cmd-data.sh",
           "function": "_sync_floor_guard_ok",
           "anchor": "wv_policy_verdict sync_shrink_floor",
-          "occurrences": 5
+          "occurrences": 7
         }
       ],
-      "notes": "The floor guard also runs when another operation auto-syncs. There the sync is a side effect, not the call's operation: a refusal surfaces as that sync step's failure and is not recorded as a counted decision of the enclosing call (wv-15422b). Only an explicit wv sync records this rule's verdict."
+      "notes": "The floor guard also runs when another operation auto-syncs. There the sync is a side effect, not the call's operation: a refusal surfaces as that sync step's failure and is not recorded as a counted decision of the enclosing call (wv-15422b). Only an explicit wv sync records this rule's verdict. Beside the ratio, a content guard refuses at any size a dump that drops a committed node without a tombstone or reverts a committed close with an older row (wv-e4f7dc); its deny carries clause.reason dropped_committed, reverted_close (joined with +) or check_failed, and it takes the same bypasses, recorded."
+    },
+    {
+      "rule_id": "sync_state_writer_base",
+      "summary": "state.sql may be written only from a database whose base is known: a complete acknowledged load of the committed .weave/, every compaction record absorbed, and every delta file on disk either absorbed by that load or published by this database.",
+      "basis": "invariant",
+      "decisions": [
+        "allow",
+        "deny"
+      ],
+      "applies_to": [
+        {
+          "kind": "operation",
+          "operation": "sync"
+        }
+      ],
+      "bypass": [],
+      "sites": [
+        {
+          "owner": "command_gate",
+          "path": "scripts/lib/wv-delta.sh",
+          "function": "_wv_writer_fence_verdict",
+          "anchor": "wv_policy_verdict sync_state_writer_base",
+          "occurrences": 2
+        }
+      ],
+      "notes": "A deny carries clause.reason: compaction, unloaded_deltas, no_base_revision, load_failed or check_failed. An unknown base is never clean (wv-e4f7dc, owner ruling 2026-11-25): a zone with no acknowledged load, or whose last load failed, is refused, and there is no bypass; the recovery is wv load. A refused write still publishes its change as deltas, so only the snapshot waits. Like sync_shrink_floor, only an explicit wv sync records this rule's verdict; elsewhere the fence is a side effect of the call."
     },
     {
       "rule_id": "compact_waits_for_claims",
@@ -943,19 +983,14 @@
           "operation": "compact"
         }
       ],
-      "bypass": [
-        {
-          "kind": "flag",
-          "name": "--force"
-        }
-      ],
+      "bypass": [],
       "sites": [
         {
           "owner": "command_gate",
-          "path": "scripts/cmd/wv-cmd-data.sh",
-          "function": "cmd_compact",
+          "path": "scripts/lib/wv-compact-pre-cutover.sh",
+          "function": "cmd_compact_pre_cutover",
           "anchor": "wv_policy_verdict compact_waits_for_claims",
-          "occurrences": 3
+          "occurrences": 2
         }
       ]
     },
@@ -1130,7 +1165,7 @@
           "path": "scripts/cmd/wv-cmd-core.sh",
           "function": "_add_dedup_check",
           "anchor": "wv_policy_verdict add_duplicate_check",
-          "occurrences": 5
+          "occurrences": 7
         },
         {
           "owner": "command_gate",
@@ -1554,12 +1589,17 @@
     },
     {
       "rule_id": "active_node_not_blocked",
-      "summary": "An edit may not proceed under an active node that is still blocked.",
+      "summary": "A node with an open blocker may not be claimed, and an edit may not proceed under an active node that is still blocked.",
       "basis": "invariant",
       "decisions": [
+        "allow",
         "deny"
       ],
       "applies_to": [
+        {
+          "kind": "operation",
+          "operation": "work"
+        },
         {
           "kind": "host_event",
           "event": "PreToolUse",
@@ -1569,11 +1609,19 @@
       "bypass": [],
       "sites": [
         {
+          "owner": "command_gate",
+          "path": "scripts/cmd/wv-cmd-core.sh",
+          "function": "cmd_work",
+          "anchor": "wv_policy_verdict active_node_not_blocked",
+          "occurrences": 2
+        },
+        {
           "owner": "host_hook",
           "path": "scripts/lib/wv-hook-common.sh",
           "function": "_hc_check_blockers"
         }
-      ]
+      ],
+      "notes": "wv work refuses the claim and names the open blockers (wv-627ba0): a claimed node becomes the primary, and the edit guard then refused every command under it, including the wv done that would clear its blocker. A node blocked after it was claimed still meets the edit guard."
     },
     {
       "rule_id": "edit_guard_judged_in_time",

@@ -39,7 +39,10 @@ _gl_skip=()
 git -C "$ROOT" ls-files -z -- scripts "${_gl_skip[@]}" \
     | tar -C "$ROOT" --null -T - -cf - | tar -xf -
 # This synthetic repository holds only scripts/; external cases declare their own roles later.
-jq '.enforcement = ["scripts/"] | .invoking |= map(select(startswith("scripts/")))
+# The fixture's helper is loaded into the hook's shell by the checks the cases
+# add, so a conformant contract lists it as invoking (boundary rule 3, wv-bb8b9e).
+jq '.enforcement = ["scripts/"]
+    | .invoking |= (map(select(startswith("scripts/"))) + ["scripts/lib/wv-fixture-helper.sh"])
     | .entry_points |= with_entries(select(.key | startswith("scripts/"))) | .shared = []' \
     scripts/hooks/gate-roles.json > "$T/fixture-roles.json" &&
     cat "$T/fixture-roles.json" > scripts/hooks/gate-roles.json
@@ -102,4 +105,31 @@ combined() {
     git rev-parse HEAD > "$T/comb/weave-gate-lane"
     printf 'path=*\ntree=%s\nreuse=0\n' "$(git write-tree)" > "$T/comb/weave-gate-candidate"
     OUT=$(env -u WV_LIB_DIR -u WV_CLI bash "$T/comb/tree/$HOOK" 2>&1); RC=$?
+}
+# hook_shell_libs <root> — the hook and every library loaded into its shell,
+# derived from the code, never from the role contract: the hook, followed
+# through what each library it loads sources (or names in an assignment it
+# then sources). The suites inherit that shell's environment, so each of these
+# decides how suites run (wv-838349, wv-bff7d1).
+hook_shell_libs() {
+    python3 -I - "$1" <<'PY_EOF'
+import re
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+lit = re.compile(r'"[^"\n]*/(wv-[A-Za-z0-9.-]+\.sh)"')
+loads = re.compile(r'(^|[\s;&|(!])(source|\.)\s+"|^\s*[A-Za-z_][A-Za-z0-9_]*=')
+todo, seen = ["scripts/hooks/pre-commit-weave.sh"], set()
+while todo:
+    rel = todo.pop()
+    if rel in seen:
+        continue
+    seen.add(rel)
+    for line in (root / rel).read_text(encoding="utf-8").splitlines():
+        code = "" if line.lstrip().startswith("#") else line.split(" #", 1)[0]
+        if loads.search(code):
+            todo += [f"scripts/lib/{n}" for n in lit.findall(code) if (root / "scripts/lib" / n).is_file()]
+print("\n".join(sorted(seen)))
+PY_EOF
 }

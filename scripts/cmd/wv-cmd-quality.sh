@@ -482,7 +482,11 @@ An id present in two of these once loaded is a validation error — but
 'wv init-repo'/install.sh never writes a managed rule (tier 2) whose id
 already exists as a custom rule (tier 3), so a promoted-then-forgotten
 custom rule silently keeps shadowing its improved managed twin instead.
-'wv quality patterns list' warns when that is happening.
+'wv quality patterns list' warns when that is happening. A deliberate
+override is recorded in .weave/quality-overrides.json against the managed
+rule's sha256 ({"patterns": {"<id>": "<sha256>"}}; the warning prints the
+entry); it stays quiet until the managed rule changes. Project guides that
+shadow a package guide use the same file under "guides".
 
 Code rules: language: <ast-grep language> (e.g. python, bash, typescript)
 plus a nested rule: mapping in ast-grep pattern syntax. Require ast-grep.

@@ -147,6 +147,30 @@ class TestAcquireSyncLock:
 
             assert lock_path.read_text(encoding="utf-8") == str(os.getpid())
 
+    @pytest.mark.parametrize("pid_text", ["", "not-a-pid", "dead"])
+    def test_live_flock_holder_is_never_unlinked(self, tmp_path: Any, pid_text: str) -> None:
+        """wv-7b0a62: a failed flock means a live holder, whatever the file
+        says. An empty (holder between flock and pid write), unreadable or dead
+        pid was read as stale, the path was unlinked, and a second sync started
+        beside the first on a new inode."""
+        if pid_text == "dead":
+            child = subprocess.Popen(["true"])  # noqa: S603,S607  # pylint: disable=consider-using-with
+            child.wait()
+            pid_text = str(child.pid)
+        lock_path = tmp_path / "sync.lock"
+        with open(lock_path, "w", encoding="utf-8") as holder:
+            holder.write(pid_text)
+            holder.flush()
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            inode = os.stat(lock_path).st_ino
+
+            with pytest.raises(SystemExit) as exc:
+                _acquire_sync_lock(tmp_path)
+
+            assert exc.value.code == 1
+            assert os.stat(lock_path).st_ino == inode
+            assert lock_path.read_text(encoding="utf-8") == pid_text
+
     def test_exits_when_lock_already_held(self, tmp_path: Any) -> None:
         """Exits with SystemExit when the lock is already held."""
         with patch("weave_gh.__main__.fcntl.flock", side_effect=OSError("locked")):

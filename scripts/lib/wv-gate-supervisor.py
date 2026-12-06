@@ -35,6 +35,7 @@ import argparse
 from collections.abc import Callable
 import ctypes
 import fcntl
+import json
 import os
 from pathlib import Path
 import signal
@@ -181,11 +182,14 @@ def signal_group(root: int, sig: signal.Signals) -> None:
             raise
 
 
-def watch_group(root: int, label: str, bound: int, cancelled: Callable[[], int]) -> int:
+def watch_group(root: int, label: str, bound: int, cancelled: Callable[[], int],
+                fired: dict[str, bool] | None = None) -> int:
     """macOS backend: observe exit without reaping, then drain the private group.
 
     Never signal cached descendant PIDs. ps is a diagnostic snapshot, not a
     race-free ownership oracle for processes that detach into another group.
+    fired["deadline"] is set when this supervisor's deadline ended the command,
+    so a command's own exit 124 is never read as a timeout.
     """
     start = time.monotonic()
     status = None
@@ -200,6 +204,8 @@ def watch_group(root: int, label: str, bound: int, cancelled: Callable[[], int])
             elapsed = time.monotonic() - start
             if elapsed >= bound:
                 status = 124
+                if fired is not None:
+                    fired["deadline"] = True
                 print(
                     f"TIMEOUT {label}: elapsed={elapsed:.2f}s deadline={bound}s (exit 124)",
                     file=sys.stderr,
@@ -300,6 +306,27 @@ def report_elapsed(path: str, start: float) -> None:
         print(f"gate supervisor: report elapsed to {path}: {exc} (no monotonic reading)", file=sys.stderr)
 
 
+def report_outcome(path: str, record: dict[str, object]) -> None:
+    """Write what this supervisor observed, for P3's completion evidence (wv-7a1ec8).
+
+    A command's exit status alone cannot say who ended it: a suite may exit 124
+    or 127 itself. This record names the supervisor's own observation (exited,
+    timeout, cancelled, not_started, refused, launch_failed) beside the status
+    it returns, which is unchanged. Written by rename, so a reader sees all of
+    it or none; a supervisor killed before writing leaves no record, which a
+    reader must treat as unknown, never as a pass.
+    """
+    if not path:
+        return
+    target = Path(path)
+    tmp = target.with_name(target.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps({"version": 1, **record}, sort_keys=True) + "\n", encoding="utf-8")
+        tmp.replace(target)
+    except OSError as exc:
+        print(f"gate supervisor: report outcome to {path}: {exc} (no outcome record)", file=sys.stderr)
+
+
 def ownership_ready() -> bool:
     """Establish this platform's process ownership before launch, or say why not."""
     if sys.platform == "linux":
@@ -328,8 +355,15 @@ def run(label: str, bound: int, command: list[str]) -> int:
     stamp = os.environ.pop("WV_GATE_SLOT_STAMP", "")
     stop = os.environ.pop("WV_GATE_SLOT_STOP", "")
     elapsed_path = os.environ.pop("WV_GATE_ELAPSED", "")
+    outcome_path = os.environ.pop("WV_GATE_OUTCOME", "")
+
+    def outcome(status: int, observed: str, **extra: object) -> int:
+        report_outcome(outcome_path, {"observed": observed, "status": status, "label": label,
+                                      "deadline_s": bound, **extra})
+        return status
+
     if not ownership_ready():
-        return 2
+        return outcome(2, "refused")
     cancelled = 0
 
     def cancel(signum: int, _frame: FrameType | None) -> None:
@@ -344,11 +378,22 @@ def run(label: str, bound: int, command: list[str]) -> int:
             Path(slots), Path(stamp), Path(stop) if stop else None, lambda: cancelled
         )
         if held is None:
-            return 128 + cancelled if cancelled else NOT_STARTED
+            if cancelled:
+                return outcome(128 + cancelled, "cancelled", signal=cancelled, launched=False)
+            return outcome(NOT_STARTED, "not_started")
     # The deadline bounds the command, so it starts once a slot is held.
     start = time.monotonic()
+    # A failed exec reports through this pipe; a successful one closes it
+    # (close-on-exec), so the parent reads EOF. Status 127 alone cannot say
+    # which: a command may exit 127 itself. The parent reads it only after
+    # monitoring has ended and the child is gone (wv-2b5481): read before, a
+    # child delayed ahead of exec held the supervisor past its deadline and
+    # its cancellation. A dead child's write end is closed, so that read
+    # returns at once.
+    exec_r, exec_w = os.pipe()
     root = os.fork()
     if root == 0:
+        os.close(exec_r)
         try:
             os.setsid()
             for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -359,28 +404,67 @@ def run(label: str, bound: int, command: list[str]) -> int:
                 f"gate supervisor: execute {command[0]}: {exc} (status 127)",
                 file=sys.stderr,
             )
+            try:
+                os.write(exec_w, str(exc.errno or 0).encode())
+            except OSError:
+                pass
         os._exit(127)
+    os.close(exec_w)
+    fired = {"deadline": False}
     if sys.platform == "darwin":
         try:
-            return watch_group(root, label, bound, lambda: cancelled)
+            status = watch_group(root, label, bound, lambda: cancelled, fired)
         finally:
             report_elapsed(elapsed_path, start)
+        return observed_outcome(outcome, status, cancelled, exec_report(exec_r), fired["deadline"])
+    status = None
     try:
         while True:
             _, status = reap(root)
             if cancelled:
-                return 128 + cancelled
+                status = 128 + cancelled
+                break
             if status is not None:
-                return status
+                break
             elapsed = time.monotonic() - start
             if elapsed >= bound:
                 diagnose(label, elapsed, bound)
-                return 124
+                status = 124
+                fired["deadline"] = True
+                break
             time.sleep(0.05)
     finally:
         # Measured when the command ends, before draining what it left behind.
         report_elapsed(elapsed_path, start)
         drain(root)
+    return observed_outcome(outcome, status, cancelled, exec_report(exec_r), fired["deadline"])
+
+
+def exec_report(exec_r: int) -> str:
+    """The child's exec-failure report, read once the child is gone; "" means none.
+
+    Called only after monitoring and the final reap, so the write end is closed
+    and this read cannot hold the supervisor past its deadline (wv-2b5481).
+    """
+    try:
+        return os.read(exec_r, 64).decode(errors="replace")
+    except OSError:
+        return ""
+    finally:
+        os.close(exec_r)
+
+
+def observed_outcome(outcome: Callable[..., int], status: int, cancelled: int, exec_failed: str,
+                     deadline_fired: bool) -> int:
+    """Name what ended the command; the status returned is the one it always was."""
+    if cancelled:
+        # Not "launched": a cancellation can land before the child reached exec.
+        return outcome(status, "cancelled", signal=cancelled)
+    if exec_failed:
+        return outcome(status, "launch_failed", errno=exec_failed)
+    if deadline_fired:
+        return outcome(status, "timeout")
+    return outcome(status, "exited")
 
 
 def main() -> int:

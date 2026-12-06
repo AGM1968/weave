@@ -198,13 +198,42 @@ cell "--force records the shrink" sync_shrink_floor allow --force \
 cell "WV_FORCE_SYNC=1 records the shrink" sync_shrink_floor allow WV_FORCE_SYNC=1 shrink WV_FORCE_SYNC=1
 cell "WV_SYNC_FLOOR_RATIO=0 records the shrink" sync_shrink_floor allow WV_SYNC_FLOOR_RATIO=0 shrink WV_SYNC_FLOOR_RATIO=0
 
+echo "=== sync state writer base ==="
+# wv-e4f7dc: a delta this database neither loaded nor published means its base
+# is behind the committed graph; sync must not write state.sql from it.
+B=$(repo base)
+add_in "$B" "base node" --standalone >/dev/null
+in_repo "$B" "$WV" sync >/dev/null 2>&1
+cell "a sync from a database at the committed base is allowed" sync_state_writer_base allow - \
+    in_repo "$B" "$WV" sync
+own=$(find "$B/.weave/deltas" -name '*.sql' -type f | LC_ALL=C sort | tail -n 1)
+cp "$own" "$(dirname "$own")/9999999999-000000000-000000-peer-host-h0000000000000000-1.sql"
+cell "a sync from a database that never loaded a committed delta is denied" sync_state_writer_base deny - \
+    in_repo "$B" "$WV" sync
+
 echo "=== coordination gates ==="
 C=$(repo coord)
 held=$(add_in "$C" "held claim" --standalone)
 in_repo "$C" "$WV" work "$held" >/dev/null 2>&1
 in_repo "$C" "$WV" sync >/dev/null 2>&1
-cell "compacting while a claim is held is denied" compact_waits_for_claims deny - in_repo "$C" "$WV" compact
-cell "--force records compacting over a claim" compact_waits_for_claims allow --force in_repo "$C" "$WV" compact --force
+# Compaction is Stage A only (wv-00a3ba): its claim gate needs a committed
+# cutover marker and a clean .weave/, and counts other actors' claims; the
+# retired age mode's --force over claims has no Stage A form.
+D=$(repo stagea)
+in_repo "$D" "$WV" add "lineage" --standalone >/dev/null 2>&1
+in_repo "$D" "$WV" sync >/dev/null 2>&1
+in_repo "$D" "$WV" cutover --yes >/dev/null 2>&1
+git -C "$D" -c core.hooksPath=/dev/null add .weave >/dev/null 2>&1
+git -C "$D" -c core.hooksPath=/dev/null commit -qm "cutover" >/dev/null 2>&1
+cell "compacting with no other actor's claim is allowed" compact_waits_for_claims allow - \
+    in_repo "$D" "$WV" compact --pre-cutover --dry-run
+peer=$(add_in "$D" "peer claim" --standalone)
+in_repo "$D" env WV_AGENT_ID=peer-agent "$WV" work "$peer" >/dev/null 2>&1
+in_repo "$D" "$WV" sync >/dev/null 2>&1
+git -C "$D" -c core.hooksPath=/dev/null add .weave >/dev/null 2>&1
+git -C "$D" -c core.hooksPath=/dev/null commit -qm "peer claim" >/dev/null 2>&1
+cell "compacting while another actor holds a claim is denied" compact_waits_for_claims deny - \
+    in_repo "$D" "$WV" compact --pre-cutover --dry-run
 cell "cutting over while a claim is held is denied" cutover_waits_for_claims deny - in_repo "$C" "$WV" cutover
 cell "--force records cutting over a claim" cutover_waits_for_claims allow --force in_repo "$C" "$WV" cutover --force
 

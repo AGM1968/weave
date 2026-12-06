@@ -47,8 +47,8 @@ assert_eq() {
 }
 
 # ── Isolated environment ────────────────────────────────────────────────────
-TEST_DIR=$(mktemp -d)
-TMPCFG=$(mktemp -d)
+TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
+TMPCFG=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 export HOME="$TEST_DIR/home"
 mkdir -p "$HOME"
 export WV_CONFIG_DIR="$TMPCFG"
@@ -64,7 +64,9 @@ trap cleanup EXIT
 
 cd "$TEST_DIR"
 git init -q
-git commit -q --allow-empty -m init 2>/dev/null || true
+# The fixture's own identity: the gate has no global one, and this commit
+# failed silently there behind '|| true' (wv-56d784).
+git -c user.name=Test -c user.email=test@example.com -c commit.gpgsign=false commit -q --allow-empty -m init
 
 echo ""
 echo "═══════════════════════════════════════════════════════════════════════════"
@@ -91,8 +93,8 @@ assert_contains "$got" "wv_calls.jsonl" "config get returns disk-sourced value"
 assert_eq "0" "$(grep -c '^WV_CALL_LOG=' "$TMPCFG/config.env")" "disable removes WV_CALL_LOG"
 
 # arbitrary set/get + invalid-key rejection.
-"$WV" config set WV_DELTA_RETAIN_DAYS 14 >/dev/null 2>&1
-assert_eq "14" "$("$WV" config get WV_DELTA_RETAIN_DAYS 2>&1)" "set/get round-trips a custom knob"
+"$WV" config set WV_EXAMPLE_KNOB 14 >/dev/null 2>&1
+assert_eq "14" "$("$WV" config get WV_EXAMPLE_KNOB 2>&1)" "set/get round-trips a custom knob"
 bad=$("$WV" config set notavar 1 2>&1 || true)
 assert_contains "$bad" "invalid key" "set rejects a non-WV_ key"
 
@@ -112,7 +114,7 @@ assert_not_contains "$bad" "effective next invocation" "refused set does not ann
 before_config=$(cat "$TMPCFG/config.env")
 for operation in set unset; do
     rc=0
-    bad=$(TMPDIR="$TMPCFG/config.env/tmp" "$WV" config "$operation" WV_DELTA_RETAIN_DAYS 21 2>&1) || rc=$?
+    bad=$(TMPDIR="$TMPCFG/config.env/tmp" "$WV" config "$operation" WV_EXAMPLE_KNOB 21 2>&1) || rc=$?
     assert_eq "1" "$rc" "$operation propagates config temporary-file refusal"
     assert_contains "$bad" "cannot create temporary config file" "$operation reaches temporary-file refusal"
     assert_not_contains "$bad" "✓" "$operation refuses success announcement"

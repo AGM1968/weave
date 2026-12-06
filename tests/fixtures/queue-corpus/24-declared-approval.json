@@ -1,0 +1,117 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "declared-approval",
+  "shape": "declared-approval",
+  "summary": "Nodes that declare an owner approval, judged for an actor the repository does not name as approver, beside a node whose text alone mentions the owner.",
+  "provenance": {
+    "observed": "2026-11-28",
+    "nodes": [
+      "wv-df53b7"
+    ],
+    "note": "the 2026-11-28 review found the top runnable items were owner decisions"
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-28",
+    "basis": "owner approved the S3b labels as proposed (wv-df53b7)"
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "session": "agent-a"
+    }
+  },
+  "repository": {
+    "approvers": {
+      "owner": [
+        "owner-a"
+      ]
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-18001",
+        "text": "task: settle the scope of the next release",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "approval": "owner"
+        }
+      },
+      {
+        "id": "wv-18002",
+        "text": "decision: which licence the binaries ship under",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "decision",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "approval": "owner"
+        }
+      },
+      {
+        "id": "wv-18003",
+        "text": "decision(owner): awaits owner approval before any agent acts",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-18004",
+        "text": "fix: a help line is out of date",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      }
+    ],
+    "edges": []
+  },
+  "expected": {
+    "wv-18001": {
+      "disposition": "blocked",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "reasons": [
+        "approval_required"
+      ]
+    },
+    "wv-18002": {
+      "disposition": "blocked",
+      "work_class": "decision",
+      "leverage": "orphan",
+      "reasons": [
+        "approval_required"
+      ]
+    },
+    "wv-18003": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "reasons": []
+    },
+    "wv-18004": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "reasons": []
+    }
+  }
+}

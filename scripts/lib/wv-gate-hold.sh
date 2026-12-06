@@ -9,9 +9,12 @@
 # The lock is per checkout, never per identity: two sessions of any harness on
 # one tree share git, the index and the gate scratch. Its key is
 # $(git rev-parse --git-path weave-gate.lock), so a linked worktree has its own.
-# flock(1) holds it on fd 8 for the life of the gate shell, so a dead holder
-# never leaves a stale lock; without flock (macOS) a mkdir lock stands in, and
-# a holder whose pid is gone, or now names another process, is cleared.
+# wv_lock_fd (wv-lock.sh) holds it on fd 8 for the life of the gate shell,
+# through flock(1) or, without it (macOS), python3's fcntl.flock on the same
+# fd, so a dead holder never leaves a stale lock and suites the gate started
+# keep holding it through the inherited fd (wv-f0666b). With neither mechanism
+# a mkdir lock stands in, and a holder whose pid is gone, or now names another
+# process, is cleared.
 #
 # Identity is recorded, not used to admit: the holder record names
 # resolve_agent_id, agent_ownership_mode, the harness, pid, process start time,
@@ -30,6 +33,9 @@
 _WV_GATE_HOLD_LOADED=1
 _WV_GATE_HOLD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _WV_GATE_HOLD_MINE=""
+# Without wv-lock.sh beside it (a stale install) the mkdir lock stands in.
+# shellcheck source=scripts/lib/wv-lock.sh
+[ ! -r "$_WV_GATE_HOLD_DIR/wv-lock.sh" ] || . "$_WV_GATE_HOLD_DIR/wv-lock.sh"
 
 # _wv_gate_hold_path <name> — <name> under this checkout's git dir.
 _wv_gate_hold_path() {
@@ -106,13 +112,13 @@ _wv_gate_hold_refuse() {
     elif ! _wv_gate_hold_alive "$2"; then
         # flock is held by an open descriptor, which the gate's children
         # inherit: suites still running after their gate died hold it too.
-        echo "✗ Weave $1: the $hkind gate held by $hid (pid $hpid, since $hat${hsubj:+, $hsubj}) is gone, but processes it started still hold this checkout." >&2
+        echo "✗ Weave $1: the $hkind gate held by $hid (pid $hpid, since $hat${hsubj:+, "$hsubj"}) is gone, but processes it started still hold this checkout." >&2
         echo "  Find them with: ps -eo pid,ppid,etime,cmd | grep -E 'wv-gate|tests/test-'; they release it when they exit." >&2
     elif [ "$hid" = "$id" ] && [ "$hmode" = session ] && [ "$mode" = session ]; then
-        echo "✗ Weave $1: your earlier $hkind gate is still running on this checkout (pid $hpid, since $hat${hsubj:+, $hsubj})." >&2
+        echo "✗ Weave $1: your earlier $hkind gate is still running on this checkout (pid $hpid, since $hat${hsubj:+, "$hsubj"})." >&2
         echo "  This session resumed or restarted while it ran. Wait for it to finish, or stop it (kill $hpid) and re-run." >&2
     else
-        echo "✗ Weave $1: a $hkind gate held by $hid is running on this checkout (pid $hpid, since $hat${hsubj:+, $hsubj})." >&2
+        echo "✗ Weave $1: a $hkind gate held by $hid is running on this checkout (pid $hpid, since $hat${hsubj:+, "$hsubj"})." >&2
         echo "  Wait for it to finish, then re-run. Do not stop a gate another owner started." >&2
     fi
 }
@@ -122,12 +128,14 @@ _wv_gate_hold_refuse() {
 # another gate holds it (the refusal is printed), 0 with nothing done outside a
 # git checkout.
 wv_gate_hold_acquire() {
-    local kind="$1" subject="${2:-}" lock rec holder dir
+    local kind="$1" subject="${2:-}" lock rec holder dir mech
     lock=$(_wv_gate_hold_path weave-gate.lock) && [ -n "$lock" ] || return 0
     rec=$(_wv_gate_hold_path weave-gate.holder.json) || return 0
-    if command -v flock >/dev/null 2>&1 && [ "${WV_GATE_HOLD_NO_FLOCK:-0}" != 1 ]; then
+    mech=$(wv_lock_mechanism 2>/dev/null) || mech=none
+    [ "${WV_GATE_HOLD_NO_FLOCK:-0}" != 1 ] || mech=none
+    if [ "$mech" != none ]; then
         exec 8>>"$lock" || return 0
-        if ! flock -n 8; then
+        if ! wv_lock_fd 8 -x 0 2>/dev/null; then
             exec 8>&-
             holder=$(cat "$rec" 2>/dev/null) || holder=""
             _wv_gate_hold_refuse "$kind" "$holder"
@@ -177,6 +185,31 @@ wv_gate_hold_status() {
     holder=$(cat "$rec" 2>/dev/null) || return 0
     [ -n "$holder" ] && _wv_gate_hold_alive "$holder" && printf '%s\n' "$holder"
     return 0
+}
+
+# wv_autocommit_hold_state <file> — what a weave-autocommit-hold file means
+# (wv-91a7d9, owner ruling 2026-12-02). One line, then for a pin its record:
+#   none   no such file
+#   held   a bare or hand-made file, or one that cannot be read or judged: it
+#          holds until someone removes it, as every hold did before pins
+#   pin    a pin record (wv hold pin) whose holder is alive and started when
+#          the record says, so a reused pid cannot keep it
+#   stale  a pin record whose holder has exited: the pinned run is over and
+#          the pin counts as released; wv hold release clears the file
+# Fails closed: a pin record missing its pid or start time, or a host whose ps
+# cannot report this shell's own start time, reads as held, never as stale.
+wv_autocommit_hold_state() {
+    local rec
+    [ -e "$1" ] || { echo none; return 0; }
+    rec=$(cat "$1" 2>/dev/null) || { echo held; return 0; }
+    if ! jq -e 'type == "object" and .kind == "pin" and (.pid | type == "number")
+            and (.start | type == "string" and length > 0)' >/dev/null 2>&1 <<< "$rec" \
+        || ! _wv_gate_hold_start "$$" >/dev/null; then
+        echo held
+        return 0
+    fi
+    if _wv_gate_hold_alive "$rec"; then echo pin; else echo stale; fi
+    jq -c . <<< "$rec"
 }
 
 # wv_gate_hold_foreign_status [<root>] — the record of a live gate holding

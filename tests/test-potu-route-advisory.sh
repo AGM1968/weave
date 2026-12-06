@@ -58,5 +58,26 @@ empty "a suite with no retirement gets no advisory" "$(advise "$R/tests/test-unl
 rm "$R/.weave/test-map-retired.conf"
 empty "a repository with no retirements gets no advisory" "$(advise "$R/tests/test-probe.sh")"
 
+# wv-3821ec: the "run ./install.sh" nudge belongs to the checkout Weave was
+# installed from (the source-path install.sh records), not to any repository
+# that happens to have an executable install.sh, as a consumer's own installer.
+echo "install-source advisory"
+mkdir -p "$R/scripts" "$T/cfg"
+printf '#!/bin/bash\n' > "$R/install.sh"; chmod +x "$R/install.sh"
+printf '#!/bin/bash\n' > "$R/scripts/tool.sh"
+export WV_CONFIG_DIR="$T/cfg"
+empty "a consumer with its own install.sh and no recorded source gets no advisory" \
+    "$(advise "$R/scripts/tool.sh")"
+printf '%s\n' "$T/elsewhere" > "$T/cfg/source-path"; mkdir -p "$T/elsewhere"
+empty "a consumer whose recorded source is another checkout gets no advisory" \
+    "$(advise "$R/scripts/tool.sh")"
+printf '%s\n' "$R" > "$T/cfg/source-path"
+has "the recorded install-source checkout gets the advisory" \
+    "$(advise "$R/scripts/tool.sh")" "Edited installed source"
+ln -s "$R" "$T/repo-link"; printf '%s\n' "$T/repo-link" > "$T/cfg/source-path"
+has "...also when the recorded source names it through a symlink" \
+    "$(advise "$R/scripts/tool.sh")" "Edited installed source"
+unset WV_CONFIG_DIR
+
 echo "Results: $pass/$run passed"
 [ "$pass" -eq "$run" ]

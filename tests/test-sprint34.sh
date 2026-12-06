@@ -701,7 +701,7 @@ test_learning_hygiene() {
     # Bench B1: --learning-file with newline-form (decision/pattern/pitfall on separate lines)
     # parses all three fields and scores hygiene 4 due to file ref (wv-2f0a81)
     local lf_b1
-    lf_b1=$(mktemp)
+    lf_b1=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     printf 'pattern: walk implements edges via scripts/cmd/wv-cmd-graph.sh\npitfall: never skip edge validation\n' > "$lf_b1"
     local id_b1
     id_b1=$($WV add "Task with newline-form learning-file" 2>/dev/null | tail -1)

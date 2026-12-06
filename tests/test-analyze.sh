@@ -84,7 +84,7 @@ assert_eq() {
 # Setup — synthetic call log
 # ═══════════════════════════════════════════════════════════════════════════
 
-LOG=$(mktemp)
+LOG=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 
 # Write 3 synthetic entries: wv show (largest), wv status, wv ready
 cat >"$LOG" <<'EOF'
@@ -181,7 +181,7 @@ assert_eq "$(printf '%s' "$direct_checkpoints" | jq -S .)" \
 # Fixture: one 30-day-old entry, one fresh entry, one fresh sync entry,
 # one entry with no timestamp.
 # ═══════════════════════════════════════════════════════════════════════════
-WLOG=$(mktemp)
+WLOG=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 NOW=$(date +%s)
 OLD=$((NOW - 30 * 86400))
 cat >"$WLOG" <<EOF
@@ -277,8 +277,8 @@ echo "════════════════════════�
 echo "  wv analyze sessions --trace-eval"
 echo "═══════════════════════════════════════════════════════════════════════════"
 
-TRACELOG=$(mktemp)
-USAGELOG=$(mktemp)
+TRACELOG=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
+USAGELOG=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 cat >"$TRACELOG" <<'EOF'
 {"ts":1,"trace_id":"trace-a","call_id":"a1","turn_id":"turn-1","cmd":"wv query","argv":["query","x"],"exit_status":0,"graph_identity_before":{"kind":"sqlite_graph_fingerprint","value":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"graph_identity_after":{"kind":"sqlite_graph_fingerprint","value":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
 {"ts":2,"trace_id":"trace-a","call_id":"a2","cmd":"wv query","argv":["query","x"],"exit_status":0,"graph_identity_before":{"kind":"sqlite_graph_fingerprint","value":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"graph_identity_after":{"kind":"sqlite_graph_fingerprint","value":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}
@@ -302,7 +302,7 @@ assert_contains "$output" '"provider": "anthropic"' "matched actual usage retain
 assert_contains "$output" '"input_tokens": {"available_events": 1, "unavailable_events": 0, "value": 12}' "actual input usage is joined"
 assert_contains "$output" '"unmatched_rows": 1' "unmatched usage remains explicit"
 
-INSTALLED_LIB=$(mktemp -d)
+INSTALLED_LIB=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 mkdir -p "$INSTALLED_LIB/profiling"
 cp "$REPO_ROOT/profiling/audit_sessions.py" "$INSTALLED_LIB/profiling/audit_sessions.py"
 installed_output=$(WV_LIB_DIR="$INSTALLED_LIB" bash -c '
@@ -328,7 +328,7 @@ echo ""
 
 # Synthetic suite history: test-core 3 runs (1 fail, durs 180k/200k/160k),
 # test-graph 2 runs (durs 35k/40k). nearest-rank p95 of core = 200000.
-SUITELOG=$(mktemp)
+SUITELOG=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 cat >"$SUITELOG" <<'EOF'
 {"ts":"2026-05-31T10:00:00Z","repo":"r","suite":"tests/test-core.sh","files":"a.sh","exit":0,"duration_ms":180000,"sha":"aaa1"}
 {"ts":"2026-05-31T10:05:00Z","repo":"r","suite":"tests/test-core.sh","files":"b.sh","exit":1,"duration_ms":200000,"sha":"aaa2"}
@@ -403,7 +403,7 @@ assert_contains "$output" '"repo": "r"' "JSON output includes repo scope field"
 # ═══════════════════════════════════════════════════════════════════════════
 
 # Test 22: unwritable WV_CALL_LOG produces zero stderr noise
-ISOCONF=$(mktemp -d)
+ISOCONF=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 stderr_out=$(WV_CONFIG_DIR="$ISOCONF" WV_CALL_LOG=/nonexistent-dir/wv_calls.jsonl $WV --version 2>&1 >/dev/null)
 assert_not_contains "$stderr_out" "nonexistent-dir" "unwritable WV_CALL_LOG leaks no redirection error"
 
@@ -465,6 +465,74 @@ logged=$(tail -1 "$WRITELOG" 2>/dev/null || true)
 trace_fallback_ok=$(printf '%s' "$logged" | jq -r '.trace_id == .call_id and (.trace_id | length > 0)' 2>/dev/null || true)
 assert_contains "$trace_fallback_ok" "true" "trace correlation falls back to generated call id"
 
+# Test 25b: harness and model identity (wv-e83476). A suite run from an agent
+# inherits its markers (wv-50640a), so every case clears them all, then sets one.
+NOMARK=(env -u CLAUDECODE -u CLAUDE_CODE_SSE_PORT -u AI_AGENT -u CODEX_THREAD_ID -u CODEX_CI
+        -u COPILOT_AGENT -u COPILOT_CLI -u AMP_CURRENT_THREAD_ID -u PI_SESSION_ID -u WV_MODEL)
+idrow() { : > "$WRITELOG"; "${NOMARK[@]}" WV_CONFIG_DIR="$ISOCONF" WV_CALL_LOG="$WRITELOG" "$@" "$WV" --version >/dev/null 2>&1
+          jq -r '"\(.harness) \(.model)"' "$WRITELOG" 2>/dev/null || true; }
+assert_eq "codex test-model-1" "$(idrow CODEX_THREAD_ID=t1 WV_MODEL=test-model-1)" \
+    "call row: harness from the resolver, model from WV_MODEL"
+assert_eq "claude unknown" "$(idrow AI_AGENT=claude-code_2-1-0_agent)" "call row: an unset WV_MODEL reads unknown, never a default"
+assert_eq "codex invalid" "$(idrow CODEX_CI=1 'WV_MODEL=not a model;')" "call row: a malformed WV_MODEL reads invalid"
+assert_eq "human unknown" "$(idrow)" "call row: no marker records the resolver's answer as-is (finding wv-d0d57e)"
+
+# Suite and gate rows carry the same two fields from the same function.
+ID_REPO="$ISOCONF/id-repo"; mkdir -p "$ID_REPO" "$ISOCONF/id-cfg"
+git -C "$ID_REPO" init -q . && git -C "$ID_REPO" config user.email t@t && git -C "$ID_REPO" config user.name t
+idw() { (cd "$ID_REPO" && "${NOMARK[@]}" WEAVE_DIR="$ID_REPO/.weave" WV_HOT_ZONE="$ISOCONF/id-hot" WV_CONFIG_DIR="$ISOCONF/id-cfg" \
+         WV_SUITE_LOG="$ISOCONF/suite_runs.jsonl" WV_GATE_LOG="$ISOCONF/gate_runs.jsonl" CODEX_THREAD_ID=t1 WV_MODEL=test-model-2 \
+         "$WV" "$@") </dev/null; }
+idw init >/dev/null 2>&1 || true
+idw test-record tests/x.sh --exit=0 --duration=5 >/dev/null 2>&1 || true
+idw test-record gate --gate --exit=0 --duration=10 --suites=tests/x.sh >/dev/null 2>&1 || true
+assert_eq "codex test-model-2" "$(tail -1 "$ISOCONF/suite_runs.jsonl" 2>/dev/null | jq -r '"\(.harness) \(.model)"' 2>/dev/null || true)" \
+    "suite row carries harness and model"
+assert_eq "codex test-model-2" "$(tail -1 "$ISOCONF/gate_runs.jsonl" 2>/dev/null | jq -r '"\(.harness) \(.model)"' 2>/dev/null || true)" \
+    "gate row carries harness and model"
+
+# A hook observation carries them too, and validates against its closed schema.
+OBSLOG="$ISOCONF/observations.jsonl"
+"${NOMARK[@]}" CODEX_CI=1 WV_MODEL=test-model-3 WV_HOOK_OBSERVATIONS="$OBSLOG" WV_POLICY_IDENTITY="$(printf 'a%.0s' {1..64})" \
+    bash -c "source '$REPO_ROOT/scripts/lib/wv-resolve-runtime.sh' 2>/dev/null; source '$REPO_ROOT/scripts/lib/wv-hook-observe.sh'; _hc_observe edit_source_not_installed_copy deny" 2>/dev/null || true
+assert_eq "codex test-model-3" "$(jq -r '"\(.harness) \(.model)"' "$OBSLOG" 2>/dev/null || true)" "hook observation carries harness and model"
+obs_valid=$(python3 -I - "$REPO_ROOT" "$OBSLOG" <<'PY' 2>&1
+import json, sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+from weave_registry import apply_schema
+schema = json.load(open(sys.argv[1] + "/contracts/hook-observation-v1.schema.json"))
+problems = []
+for line in open(sys.argv[2]):
+    apply_schema(json.loads(line), schema, schema, "$", problems)
+print("valid" if not problems else problems)
+PY
+)
+assert_eq "valid" "$obs_valid" "the observation with harness and model validates against hook-observation-v1"
+# One shape, stated twice by necessity: the schema's model pattern and the resolver's must be the same string.
+schema_model=$(jq -r '.properties.model.pattern' "$REPO_ROOT/contracts/hook-observation-v1.schema.json")
+resolver_model=$(sed -n 's/.*"\$WV_MODEL" =~ \(.*\) \]\]; then.*/\1/p' "$REPO_ROOT/scripts/lib/wv-resolve-runtime.sh")
+assert_eq "$schema_model" "$resolver_model" "the schema and wv_telemetry_identity state the same model shape"
+
+# --by runs the unchanged report once per value; a row without the field reads unrecorded.
+BYLOG="$ISOCONF/by-calls.jsonl"; now_s=$(date +%s)
+{ printf '{"ts":%s,"cmd":"wv list","stdout_bytes":10,"stderr_bytes":0,"elapsed_ms":1,"source":"agent","harness":"claude","model":"m1","exit_status":0}\n' "$now_s"
+  printf '{"ts":%s,"cmd":"wv show","stdout_bytes":10,"stderr_bytes":0,"elapsed_ms":1,"source":"agent","harness":"codex","model":"m1","exit_status":0}\n' "$now_s"
+  printf '\0\0{"ts":%s,"cmd":"wv load","stdout_bytes":1,"stderr_bytes":0,"elapsed_ms":1,"source":"shell","exit_status":0}\n' "$now_s"
+  printf '{"ts":%s,"cmd":"wv load","stdout_bytes":1,"stderr_bytes":0,"elapsed_ms":1,"source":"shell","exit_status":0}\n' "$now_s"; } > "$BYLOG"
+by_out=$(WV_CONFIG_DIR="$ISOCONF" $WV analyze sessions --call-stats --log="$BYLOG" --by=harness --json 2>/dev/null || true)
+assert_eq "claude:wv list codex:wv show unrecorded:wv load" \
+    "$(printf '%s' "$by_out" | jq -r '[.strata[] | "\(.value):\([.report.call_stats[].cmd] | join(","))"] | join(" ")' 2>/dev/null || true)" \
+    "--by=harness: one report per harness, a corrupt line skipped, an old row unrecorded"
+assert_eq "m1:2 unrecorded:1" \
+    "$(WV_CONFIG_DIR="$ISOCONF" $WV analyze sessions --call-stats --log="$BYLOG" --by=model --json 2>/dev/null | jq -r '[.strata[] | "\(.value):\(.rows)"] | join(" ")' 2>/dev/null || true)" \
+    "--by=model counts each value's rows"
+by_rc=0; WV_CONFIG_DIR="$ISOCONF" $WV analyze sessions --call-stats --log="$BYLOG" --by=repo >/dev/null 2>&1 || by_rc=$?
+assert_eq "1" "$by_rc" "--by refuses a field other than harness or model"
+assert_eq "codex" "$(WV_CONFIG_DIR="$ISOCONF" $WV analyze suites --all --log="$ISOCONF/suite_runs.jsonl" --by=harness --json 2>/dev/null | jq -r '[.strata[].value] | join(" ")' 2>/dev/null || true)" \
+    "--by works on the suites report"
+assert_eq "codex" "$(WV_CONFIG_DIR="$ISOCONF" $WV analyze gates --all --log="$ISOCONF/suite_runs.jsonl" --gate-log="$ISOCONF/gate_runs.jsonl" --by=harness --json 2>/dev/null | jq -r '[.strata[].value] | join(" ")' 2>/dev/null || true)" \
+    "--by works on the gates report"
+
 # Test 26: graph fingerprints compare across wrapper connections and detect mutation
 GRAPH_REPO="$ISOCONF/graph-repo"
 GRAPH_CONFIG="$ISOCONF/graph-config"
@@ -514,7 +582,7 @@ echo ""
 adapter_source() {
     # Run wv with a clean provenance env, echo the recorded "source" field.
     local conf log
-    conf=$(mktemp -d)
+    conf=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     log="$conf/calls.jsonl"
     env -u WV_CALL_SOURCE -u CODEX_THREAD_ID -u CODEX_CI -u COPILOT_AGENT \
         WV_CONFIG_DIR="$conf" WV_CALL_LOG="$log" "$@" "$WV" --version >/dev/null 2>&1
@@ -559,7 +627,7 @@ assert_contains "$src" '"source":"shell"' "COPILOT_AGENT=0 does not attest agent
 # sources of every row the dispatch logged.
 dispatch_sources() {
     local conf log
-    conf=$(mktemp -d)
+    conf=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     log="$conf/calls.jsonl"
     echo '{"session_id":"s","hook_event_name":"Stop"}' \
         | env -u WV_CALL_SOURCE -u CODEX_THREAD_ID -u CODEX_CI -u COPILOT_AGENT \
@@ -574,6 +642,114 @@ assert_eq "hook" "$(dispatch_sources WV_CALL_SOURCE=agent)" \
     "wv hook dispatch inheriting Claude's agent tag logs hook, nested calls included"
 assert_eq "test" "$(dispatch_sources WV_CALL_SOURCE=test)" \
     "wv hook dispatch keeps a test run's tag"
+
+echo ""
+
+# ═══════════════════════════════════════════════════════════════════════════
+# wv analyze outcomes (wv-9c3fdd): counts, denominators, Wilson intervals,
+# legacy rows, unknown reasons, malformed accounting and its 0.1% guard,
+# missing or unreadable input, freezing, the rotated generation.
+# ═══════════════════════════════════════════════════════════════════════════
+echo "=== wv analyze outcomes ==="
+OUTC=$(mktemp -d "$SUITE_ZONES/tmp/outcomes-XXXXXX")
+# gen <path> <spec>...: spec is count:cmd:exit:class:reason:source[:ts], class
+# "legacy" for a row written before outcome recording, "event"/"noexit" for the
+# two well-formed non-call shapes, "malformed" for a broken line.
+gen() {
+    python3 - "$@" <<'PY'
+import json, sys
+path, specs = sys.argv[1], sys.argv[2:]
+with open(path, "w") as out:
+    for spec in specs:
+        n, cmd, rc, cls, reason, src, *ts = spec.split(":")
+        t = float(ts[0]) if ts else 1000.0
+        for _ in range(int(n)):
+            if cls == "malformed":
+                out.write('{"ts":1,"cmd":"wv x","exit_status":\n'); continue
+            if cls == "event":
+                row = {"ts": t, "cmd": cmd, "event": "reopen_done_node", "source": src}
+            elif cls == "noexit":
+                row = {"ts": t, "cmd": cmd, "source": src}
+            else:
+                row = {"ts": t, "cmd": cmd, "exit_status": int(rc), "source": src}
+                if cls != "legacy":
+                    row.update(outcome_class=cls, reason=reason or None, error_catalog="sha256:test")
+            out.write(json.dumps(row) + "\n")
+PY
+}
+outc() { "$WV" analyze outcomes "$@" 2>/dev/null; }
+
+F1="$OUTC/f1.jsonl"
+gen "$F1" "50:wv done:0:success::agent" "5:wv done:1:internal:internal:agent" \
+    "30:wv done:1:policy:policy_denied:agent" "10:wv done:1:usage:invalid_argument:agent" \
+    "2:wv done:1:unclassified:made_up_code:agent" "3:wv done:1:unclassified::agent" \
+    "16:wv done:0:legacy::agent" "4:wv done:1:legacy::agent" \
+    "80:wv show:1:not_found:not_found:shell" "7:wv done:1:internal:internal:test" \
+    "3:wv done:1:internal:internal:sync" "1:wv work:0:event::shell" "2:wv list:0:noexit::wvclient"
+R=$(outc --log="$F1")
+assert_eq "120 54 120" "$(jq -r '.commands["wv done"] | "\(.calls) \(.nonzero.count) \(.nonzero.of)"' <<< "$R")" \
+    "outcomes: calls and non-zero exits use the call count as denominator"
+assert_eq "20 4 50" "$(jq -r '.commands["wv done"] | "\(.legacy_calls) \(.legacy_nonzero) \(.classified_nonzero)"' <<< "$R")" \
+    "outcomes: legacy rows are counted apart and never classified"
+assert_eq "5 50 [0.0435,0.2136]" "$(jq -c -r '.commands["wv done"].classes.internal | "\(.count) \(.of) \(.wilson95|tojson)"' <<< "$R")" \
+    "outcomes: a class share is over classified non-zero exits, Wilson 95% as published (5/50)"
+assert_eq "true 0.0458" "$(jq -r '.commands["wv show"].classes.internal.wilson95 | "\(.[0] == 0) \(.[1])"' <<< "$R")" \
+    "outcomes: zero of 80 still has an upper bound (0.0458)"
+assert_eq "5 {\"made_up_code\":2}" "$(jq -c -r '.commands["wv done"] | "\(.classes.unclassified.count) \(.unknown_reasons|tojson)"' <<< "$R")" \
+    "outcomes: an unknown reason is unclassified and listed by name"
+assert_eq "true" "$(jq -r '.commands["wv list"] == null' <<< "$R")" \
+    "outcomes: rows without an exit status make no command entry"
+assert_eq '{"sync":3,"test":7} 1 2 0' "$(jq -c -r '"\(.excluded_source|tojson) \(.event_rows) \(.no_exit_status) \(.malformed)"' <<< "$R")" \
+    "outcomes: test and sync are excluded and counted; event and status-less rows are not malformed"
+assert_eq "10" "$(outc --log="$F1" --source=test,sync | jq -r '.commands["wv done"].calls')" \
+    "outcomes: --source selects the named sources only"
+
+B1="$OUTC/b1.jsonl"; gen "$B1" "999:wv show:0:success::agent" "1:wv x:1:malformed::agent"
+rc=0; R=$(outc --log="$B1") || rc=$?
+assert_eq "0 1 1000" "$rc $(jq -r '"\(.window_malformed) \(.window_rows)"' <<< "$R")" \
+    "outcomes: exactly 0.1% malformed passes the guard"
+B2="$OUTC/b2.jsonl"; gen "$B2" "998:wv show:0:success::agent" "2:wv x:1:malformed::agent"
+rc=0; R=$(outc --log="$B2") || rc=$?
+assert_eq "1 malformed_rows_above_threshold 2 1000" "$rc $(jq -r '"\(.refused) \(.window_malformed) \(.window_rows)"' <<< "$R")" \
+    "outcomes: above 0.1% refuses, still reporting the count and denominator"
+assert_eq "null" "$(jq -c '.commands' <<< "$R")" "outcomes: a refusal reports no aggregate"
+
+W="$OUTC/w.jsonl"; gen "$W" "1:wv show:0:success::agent:100" "5:wv x:1:malformed::agent" "10:wv show:0:success::agent:1000"
+rc=0; R=$(outc --log="$W" --since=500) || rc=$?
+assert_eq "0 10 0 5" "$rc $(jq -r '"\(.window_rows) \(.window_malformed) \(.malformed)"' <<< "$R")" \
+    "outcomes: a malformed row is placed at the row before it, so the guard judges the window"
+rc=0; outc --log="$W" >/dev/null || rc=$?
+assert_eq "1" "$rc" "outcomes: the same rows unwindowed refuse"
+assert_eq "86400" "$(outc --log="$W" --since=1970-01-02 | jq -r '.window.since | floor')" \
+    "outcomes: a bare date is UTC midnight"
+
+rc=0; R=$(outc --log="$OUTC/absent.jsonl") || rc=$?
+assert_eq "1 input_unreadable" "$rc $(jq -r '.error' <<< "$R")" "outcomes: a missing log refuses, never zero rows"
+if [ "$(id -u)" != 0 ]; then
+    cp "$F1" "$OUTC/locked.jsonl"; chmod 000 "$OUTC/locked.jsonl"
+    rc=0; R=$(outc --log="$OUTC/locked.jsonl") || rc=$?
+    assert_eq "1 input_unreadable" "$rc $(jq -r '.error' <<< "$R")" "outcomes: an unreadable log refuses"
+    chmod 600 "$OUTC/locked.jsonl"
+    cp "$F1" "$OUTC/gen.jsonl"; cp "$F1" "$OUTC/gen.jsonl.1"; chmod 000 "$OUTC/gen.jsonl.1"
+    rc=0; R=$(outc --log="$OUTC/gen.jsonl") || rc=$?
+    assert_eq "1 input_unreadable" "$rc $(jq -r '.error' <<< "$R")" "outcomes: an unreadable rotated generation refuses"
+    chmod 600 "$OUTC/gen.jsonl.1"
+fi
+
+ROT="$OUTC/rot.jsonl"; gen "$ROT.1" "3:wv done:1:policy:policy_denied:agent"; gen "$ROT" "2:wv done:1:policy:policy_denied:agent"
+assert_eq "2 5" "$(outc --log="$ROT" | jq -r '"\(.inputs|length) \(.commands["wv done"].calls)"')" \
+    "outcomes: the rotated generation is read with the live log"
+
+R=$(outc --log="$F1" --freeze="$OUTC/frozen")
+assert_eq "$(sha256sum "$OUTC/frozen/rows.jsonl" | cut -d' ' -f1)" "$(jq -r '.rows_sha256' "$OUTC/frozen/manifest.json")" \
+    "outcomes: the frozen manifest's sha256 is the frozen rows'"
+assert_eq "$(jq -r '.rows_selected' <<< "$R") $(jq -r '.rows_selected' <<< "$R")" \
+    "$(jq -r '.rows' "$OUTC/frozen/manifest.json") $(wc -l < "$OUTC/frozen/rows.jsonl" | tr -d ' ')" \
+    "outcomes: the frozen rows are the selected rows"
+assert_eq '["sha256:test"]' "$(jq -c '.error_catalogs' "$OUTC/frozen/manifest.json")" \
+    "outcomes: the manifest names the catalog identities it saw"
+rc=0; R=$(outc --log="$F1" --freeze="$OUTC/frozen") || rc=$?
+assert_eq "1 freeze_target_not_empty" "$rc $(jq -r '.error' <<< "$R")" "outcomes: a frozen baseline is never overwritten"
 
 echo ""
 

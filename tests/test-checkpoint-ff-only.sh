@@ -17,7 +17,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WV="$REPO_ROOT/scripts/wv"
 LIB="$REPO_ROOT/scripts/lib/wv-gate-hold.sh"
-T=$(mktemp -d)
+T=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 HOLDER=""
 cleanup() { [ -z "$HOLDER" ] || { pkill -9 -P "$HOLDER" 2>/dev/null; kill -9 "$HOLDER" 2>/dev/null; }; rm -rf "$T"; }
 trap cleanup EXIT

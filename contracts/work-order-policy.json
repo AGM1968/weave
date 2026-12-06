@@ -1,0 +1,315 @@
+{
+  "schema": "weave.work-order-policy.v1",
+  "contract_version": "1.2.0",
+  "description": "The policy of the read-only work-order queue (proposal wv-c918c4, S2b wv-eae56f and wv-56cb66, S3a wv-58e7e6, S3b wv-df53b7): vocabularies, the scheduling hints a node may declare, the hard precedence that decides a disposition, the codes that may never decide one, the ordered fields for runnable work, output bounds and the keys a repository may set. It enumerates no node, assigns no owner, carries no policy verdict and persists no queue. The defaults of Weave are stated as defaults; a repository declares its own choices only through the keys under repository.overridable.",
+  "dispositions": [
+    "reconcile",
+    "blocked",
+    "deferred",
+    "coordinate",
+    "container",
+    "runnable"
+  ],
+  "work_classes": [
+    "decision",
+    "implementation",
+    "verification",
+    "evidence",
+    "publication",
+    "closure",
+    "campaign",
+    "unknown"
+  ],
+  "declared_hints": {
+    "rule": "Scheduling facts a node declares in its metadata because the queue cannot derive them. Each is optional: absent or null declares nothing. A declared value outside its shape is refused by wv add, update, touch and quick, and a graph that arrives with one carries invalid_metadata_shape, which decides reconcile; the facts then report the hint as undeclared. No hint is read from node text, and none is a status, a node kind or an epistemic state.",
+    "fields": {
+      "work_class": {
+        "storage": "metadata.work_class",
+        "shape": "enum",
+        "values_from": "work_classes",
+        "rule": "one of the work classes above, never a copy of them"
+      },
+      "work_stream": {
+        "storage": "metadata.work_stream",
+        "shape": "name",
+        "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+        "rule": "a lowercase name, words joined by hyphens; wv queue --stream selects on it"
+      },
+      "approval": {
+        "storage": "metadata.approval",
+        "shape": "enum",
+        "values": [
+          "owner"
+        ],
+        "rule": "who must approve before an agent acts on the node",
+        "blocks": {
+          "codes": {
+            "not_holder": "approval_required"
+          },
+          "source": "metadata.approval+repository.approvers",
+          "holders_from": "repository.approvers",
+          "rule": "the node is blocked for every actor whose id the repository does not name as a holder of the declared role; a repository that names no holder leaves every actor blocked. The queue is advice: no claim is refused because of it"
+        }
+      },
+      "environment": {
+        "storage": "metadata.environment",
+        "shape": "requirements",
+        "kinds": [
+          "machine",
+          "repo",
+          "service"
+        ],
+        "separator": ":",
+        "ref_pattern": "^\\S+$",
+        "min_items": 1,
+        "unique_items": true,
+        "rule": "a list of requirements, each a kind from kinds, the separator, then a ref matching ref_pattern; the kind is the text before the first separator. The kinds are those of an external dependency other than a person or an approval, which are declared through approval",
+        "blocks": {
+          "codes": {
+            "absent": "environment_unavailable",
+            "unknown": "environment_unknown"
+          },
+          "source": "metadata.environment+observation.environment",
+          "observed_from": "observation.environment",
+          "states": [
+            "available",
+            "absent"
+          ],
+          "rule": "a provider reports each requirement available or absent; a requirement it does not report, or every requirement when no provider observed, is unknown. One absent requirement decides absent whatever the others are; otherwise one unknown decides unknown. Unknown is never met, and the order and repetition of the requirements change nothing"
+        }
+      }
+    }
+  },
+  "leverage": [
+    "container",
+    "root",
+    "unblocker",
+    "orphan",
+    "leaf"
+  ],
+  "precedence": [
+    {
+      "disposition": "reconcile",
+      "code": "invalid_metadata_shape"
+    },
+    {
+      "disposition": "reconcile",
+      "code": "missing_done_criteria"
+    },
+    {
+      "disposition": "reconcile",
+      "code": "competing_open_plans",
+      "kind": "plan"
+    },
+    {
+      "disposition": "blocked",
+      "code": "formal_blocker"
+    },
+    {
+      "disposition": "deferred",
+      "code": "active_deferral"
+    },
+    {
+      "disposition": "blocked",
+      "code": "reserved_slot"
+    },
+    {
+      "disposition": "deferred",
+      "code": "kind_not_ready_work"
+    },
+    {
+      "disposition": "blocked",
+      "code": "approval_required"
+    },
+    {
+      "disposition": "blocked",
+      "code": "environment_unavailable"
+    },
+    {
+      "disposition": "blocked",
+      "code": "environment_unknown"
+    },
+    {
+      "disposition": "coordinate",
+      "code": "claimed_by_other"
+    },
+    {
+      "disposition": "coordinate",
+      "code": "claimed_by_own_earlier_session"
+    },
+    {
+      "disposition": "container",
+      "code": "container_has_open_children"
+    },
+    {
+      "disposition": "runnable",
+      "code": "claimed_by_self"
+    }
+  ],
+  "decides_with_confidence": "high",
+  "invariant_dispositions": {
+    "invalid_metadata_shape": "reconcile",
+    "formal_blocker": "blocked",
+    "active_deferral": "deferred",
+    "reserved_slot": "blocked",
+    "kind_not_ready_work": "deferred",
+    "approval_required": "blocked",
+    "environment_unavailable": "blocked",
+    "environment_unknown": "blocked",
+    "claimed_by_other": "coordinate",
+    "container_has_open_children": "container"
+  },
+  "companions": {
+    "claimed_by_other": [
+      "claimed_by_live_other",
+      "claimed_by_other_liveness_unknown"
+    ]
+  },
+  "advisory_codes": [
+    "text_says_blocked_without_edge",
+    "overlap_candidate",
+    "high_risk_orphan",
+    "suspicious_criteria_cardinality",
+    "unmapped_test_cost",
+    "missing_semantic_edge",
+    "superseded_open",
+    "implementation_commits_exist"
+  ],
+  "classification_codes": {
+    "no_precedence_rule": {
+      "confidence": "high",
+      "source": "queue_facts.reasons"
+    },
+    "declared_work_class": {
+      "confidence": "high",
+      "source": "metadata.work_class"
+    },
+    "kind_decision": {
+      "confidence": "high",
+      "source": "metadata.node_kind"
+    },
+    "work_class_unknown": {
+      "confidence": "high",
+      "source": "metadata.node_kind+metadata.work_class"
+    },
+    "no_semantic_edge": {
+      "confidence": "high",
+      "source": "edges"
+    },
+    "no_open_children_or_unblocks": {
+      "confidence": "high",
+      "source": "edges.implements_blocks"
+    },
+    "explicit_priority": {
+      "confidence": "high",
+      "source": "metadata.priority"
+    },
+    "priority_default_band": {
+      "confidence": "high",
+      "source": "metadata.priority"
+    },
+    "observed_session_affinity": {
+      "confidence": "high",
+      "source": "node_files+observation.session_files"
+    }
+  },
+  "order": {
+    "applies_to": "runnable",
+    "fields": [
+      {
+        "field": "explicit_priority",
+        "direction": "asc",
+        "default": 2,
+        "source": "metadata.priority",
+        "rule": "the integer 0-4, unset or unreadable as the normal band 2"
+      },
+      {
+        "field": "stream_rank",
+        "direction": "asc",
+        "default": 0,
+        "source": "repository.stream_order",
+        "rule": "position of the declared stream of the node in the stream_order of the repository; how streams rank is still open (open decision 1 of the proposal), so every node holds the default and the declared stream only selects"
+      },
+      {
+        "field": "prerequisite_rank",
+        "direction": "asc",
+        "default": 1,
+        "source": "work_class",
+        "rule": "0 for work class decision, else 1: a decision before the implementations that consume it"
+      },
+      {
+        "field": "direct_unblocks",
+        "direction": "desc",
+        "default": 0,
+        "source": "edges.blocks",
+        "rule": "open nodes this node blocks directly"
+      },
+      {
+        "field": "downstream_criticality",
+        "direction": "desc",
+        "default": 0,
+        "source": "edges.implements_blocks+priority",
+        "rule": "open priority roots reachable along implements and blocks edges"
+      },
+      {
+        "field": "evidence_stage",
+        "direction": "asc",
+        "default": "none",
+        "source": "node_files+observation.evidence_closure+work_class",
+        "rule": "source_edit before none before recapture",
+        "ranks": {
+          "source_edit": 0,
+          "none": 1,
+          "recapture": 2
+        }
+      },
+      {
+        "field": "session_file_affinity",
+        "direction": "desc",
+        "default": 0,
+        "source": "observation.session_files",
+        "rule": "1 when a file attributed to the node is in the observed session file set, else 0; null when unobserved, ordered as 0",
+        "bound": 1
+      },
+      {
+        "field": "created_at",
+        "direction": "asc",
+        "default": "",
+        "source": "nodes.created_at",
+        "rule": "age, oldest first"
+      },
+      {
+        "field": "tie_break",
+        "direction": "asc",
+        "default": "",
+        "source": "nodes.id",
+        "rule": "the node id, the deterministic last field"
+      }
+    ],
+    "composite_score": false
+  },
+  "item_order": {
+    "rule": "runnable items in field order, then every other disposition in the order of dispositions above, each by node id"
+  },
+  "output": {
+    "bounds": {
+      "runnable": 10,
+      "other": 5
+    },
+    "truncation": "every bucket prints its full count and the command that expands it"
+  },
+  "identity": {
+    "policy": "sha256 of schema id, schema sha256 and canonical contract sha256 (the capability-registry pattern)",
+    "graph": "sha256 of the durable tables as wv hotzone diff compares them (WV_DURABLE_TABLES), rows in key order, and the replay clock",
+    "options": "sha256 of the options document (actor, observations, repository configuration) serialised with sorted keys and no whitespace",
+    "queue": "sha256 of the three identities, one per line; generated time is in none of them"
+  },
+  "repository": {
+    "overridable": [
+      "stream_order",
+      "display_bounds",
+      "approvers"
+    ],
+    "file": ".weave/work-order.json"
+  }
+}

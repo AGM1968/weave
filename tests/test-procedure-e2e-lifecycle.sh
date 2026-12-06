@@ -15,7 +15,7 @@ set -euo pipefail
 export WV_TEST_SUITE=1  # the user's config.env cannot log this suite's wv calls (wv-6b0f57)
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)"
-TMP=$(mktemp -d)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'cd /tmp; rm -rf "$TMP"' EXIT
 # Every wv this suite runs works on its fixture repository; its hot zone goes
 # under $TMP through the resolver's test root. With default placement each run

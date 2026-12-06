@@ -114,15 +114,21 @@ _le_checkpoint_write() {
 }
 
 # _sc_inflight <self> -- one line naming work in flight on this checkout that
-# an open node may be waiting on, or nothing (wv-e229c8): this identity's live
-# gate holder (wv_gate_hold_status, wv-c5500d), else a running git commit or
-# git push whose working directory is this checkout (a gate before it takes
-# the lock, or a push's network phase after it). An empty <self> (identity
-# unverifiable) never matches a holder.
+# an open node may be waiting on, or nothing (wv-e229c8, wv-fd23ee), first
+# match wins: this identity's live gate holder (wv_gate_hold_status,
+# wv-c5500d); a running git commit or git push whose working directory is this
+# checkout (a gate before it takes the lock, or a push's network phase after
+# it); a live pid that an active node of <self> declared in
+# metadata.waiting_on; a long runner (make, a tests/ suite, run-all.sh) whose
+# working directory is this checkout. An empty <self> (identity unverifiable)
+# never matches a holder or a declared wait. Reads _SC_ACTIVE_JSON, the guard's
+# own active-node query.
 _sc_inflight() {
     local out
     out=$(_sc_inflight_holder "$1")
     [ -n "$out" ] || out=$(_sc_inflight_git)
+    [ -n "$out" ] || out=$(_sc_inflight_declared "$1")
+    [ -n "$out" ] || out=$(_sc_inflight_runner)
     [ -n "$out" ] && printf '%s\n' "$out"
     return 0
 }
@@ -137,18 +143,63 @@ _sc_inflight_holder() {
     jq -r '"\(.kind // "gate") gate pid \(.pid) since \(.started_at // "?")\(if (.subject // "") == "" then "" else " (\(.subject))" end)"' <<< "$holder" 2>/dev/null
 }
 
+# _sc_pid_cwd <pid> -- the process's working directory (Linux /proc, else lsof).
+_sc_pid_cwd() {
+    readlink "/proc/$1/cwd" 2>/dev/null || lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p'
+}
+
 # _sc_inflight_git -- a running git commit or push whose cwd is this checkout.
 _sc_inflight_git() {
-    local top pid args cwd
+    local top pid args
     top=$(git rev-parse --show-toplevel 2>/dev/null) || return 0
     for pid in $(pgrep -x git 2>/dev/null); do
         args=$(ps -o args= -p "$pid" 2>/dev/null) || continue
         case " $args " in *" push "*|*" commit "*) ;; *) continue ;; esac
-        cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null || lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
-        [ "$cwd" = "$top" ] || continue
+        [ "$(_sc_pid_cwd "$pid")" = "$top" ] || continue
         printf 'git pid %s: %s\n' "$pid" "$args"
         return 0
     done
+}
+
+# _sc_inflight_declared <self> -- a live pid an active node of <self> declared
+# as what it waits on: wv update <id> --metadata='{"waiting_on":{"pid":N,
+# "what":"..."}}'. A dead or malformed pid declares nothing.
+_sc_inflight_declared() {
+    local id pid what
+    [ -n "$1" ] && [ -n "${_SC_ACTIVE_JSON:-}" ] || return 0
+    while IFS=$'\t' read -r id pid what; do
+        [[ "$pid" =~ ^[1-9][0-9]*$ ]] || continue
+        kill -0 "$pid" 2>/dev/null || continue
+        printf '%s waits on pid %s%s\n' "$id" "$pid" "${what:+ ($what)}"
+        return 0
+    done < <(jq -r --arg me "$1" '.[]
+        | select((.metadata.claimed_by // $me) == $me)
+        | select(.metadata.waiting_on.pid != null)
+        | [.id, (.metadata.waiting_on.pid | tostring), (.metadata.waiting_on.what // "")] | @tsv' \
+        <<< "$_SC_ACTIVE_JSON" 2>/dev/null)
+}
+
+# _sc_inflight_runner -- a long runner whose cwd is this checkout: make, a
+# tests/ suite, run-all.sh. This hook's own ancestors are skipped: a suite that
+# runs the hook is not work the session waits on.
+_sc_inflight_runner() {
+    local top pid args p ancestors=" "
+    top=$(git rev-parse --show-toplevel 2>/dev/null) || return 0
+    p=$$
+    while [[ "$p" =~ ^[0-9]+$ ]] && [ "$p" -gt 1 ]; do
+        ancestors="$ancestors$p "
+        p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+    done
+    while read -r pid args; do
+        case "$ancestors" in *" $pid "*) continue ;; esac
+        case " $args " in
+            " make "*|*"/make "*|*" tests/"*.sh*|*"/tests/"*.sh*|*"run-all.sh"*) ;;
+            *) continue ;;
+        esac
+        [ "$(_sc_pid_cwd "$pid")" = "$top" ] || continue
+        printf 'pid %s: %s\n' "$pid" "$args"
+        return 0
+    done < <(ps -o pid=,args= -u "$(id -u)" 2>/dev/null)
 }
 
 # wv_stop_guard <input> -- the session-end guard.
@@ -241,7 +292,9 @@ wv_stop_guard() (
             _SC_SELF=$(require_agent_id 2>/dev/null) || _SC_SELF=""
         fi
         if [ -n "$_SC_SELF" ]; then
-            ACTIVE_COUNT=$("$_WV" query status=active --format=json 2>/dev/null \
+            # Kept for _sc_inflight_declared, which reads waiting_on from the same rows.
+            _SC_ACTIVE_JSON=$("$_WV" query status=active --format=json 2>/dev/null || true)
+            ACTIVE_COUNT=$(printf '%s' "$_SC_ACTIVE_JSON" \
                 | jq --arg me "$_SC_SELF" '[.[] | select((.metadata.claimed_by // $me) == $me)] | length' 2>/dev/null || echo "0")
         else
             # Agent identity unavailable -- fall back to the global count.
@@ -421,17 +474,33 @@ wv_pre_compact_context() (
     "$WV" sync >/dev/null 2>&1 || true
     _le_checkpoint_commit "wip: pre-compact checkpoint" --no-verify
 
-    STATUS=$("$WV" status 2>/dev/null) || exit 0
+    # A section that could not be read says so, never '[]': an empty Active
+    # injected at compaction reads as 'no work in hand' (wv-174131). Zero rows
+    # is empty output from sqlite3, and only that prints '[]' (wv-fea2e9).
+    _le_pc_read() {
+        local out rc
+        out=$(sqlite3 -json "$local_db" "$1" 2>/dev/null) || {
+            rc=$?; printf 'unread (sqlite3 exit %s)' "$rc"; return 1
+        }
+        [ -n "$out" ] || { printf '[]'; return 0; }
+        out=$(jq -c '.' <<< "$out" 2>/dev/null) || { printf 'unread (result did not parse)'; return 1; }
+        printf '%s' "$out"
+    }
+    local unread="" rc
+
+    STATUS=$("$WV" status 2>/dev/null) || {
+        rc=$?; STATUS="Status: unread (wv status exit $rc)"; unread+=",status"
+    }
 
     # Active nodes with full text: what is being worked on right now.
-    ACTIVE=$(sqlite3 -json "$local_db" "
+    ACTIVE=$(_le_pc_read "
         SELECT id, text, COALESCE(json_extract(metadata, '$.node_kind'), json_extract(metadata, '$.type')) as type
         FROM nodes WHERE status='active'
         ORDER BY updated_at DESC LIMIT 5;
-    " 2>/dev/null | jq -c '.' 2>/dev/null) || ACTIVE="[]"
+    ") || unread+=",active"
 
     # Blocked nodes and what blocks them.
-    BLOCKED=$(sqlite3 -json "$local_db" "
+    BLOCKED=$(_le_pc_read "
         SELECT n.id, n.text,
                group_concat(e.source, ',') as blocked_by
         FROM nodes n
@@ -440,12 +509,14 @@ wv_pre_compact_context() (
         WHERE n.status = 'blocked'
         GROUP BY n.id
         LIMIT 5;
-    " 2>/dev/null | jq -c '.' 2>/dev/null) || BLOCKED="[]"
+    ") || unread+=",blocked"
 
-    READY=$("$WV" ready --count 2>/dev/null) || READY="0"
+    READY=$("$WV" ready --count 2>/dev/null) || {
+        rc=$?; READY="unread (wv ready exit $rc)"; unread+=",ready"
+    }
 
     # Recent learnings (last 3, if any).
-    LEARNINGS=$(sqlite3 -json "$local_db" "
+    LEARNINGS=$(_le_pc_read "
         SELECT id,
                json_extract(metadata, '$.decision') as decision,
                json_extract(metadata, '$.pattern') as pattern,
@@ -455,13 +526,13 @@ wv_pre_compact_context() (
            OR json_extract(metadata, '$.pattern') IS NOT NULL
            OR json_extract(metadata, '$.pitfall') IS NOT NULL
         ORDER BY updated_at DESC LIMIT 3;
-    " 2>/dev/null | jq -c '.' 2>/dev/null) || LEARNINGS="[]"
+    ") || unread+=",learnings"
 
     # Breadcrumbs for active nodes (session memory capsules): the newest entry
     # of metadata.trails[] (append-only, newest last), falling back to legacy
     # metadata.breadcrumbs. json_each + ROW_NUMBER avoids the $.trails[#-1]
     # index syntax, which needs SQLite >= 3.42 (dev/consumer machines may run older).
-    BREADCRUMBS=$(sqlite3 -json "$local_db" "
+    BREADCRUMBS=$(_le_pc_read "
         SELECT n.id,
                COALESCE(json_extract(lt.entry, '$.goal'),     json_extract(n.metadata, '$.breadcrumbs.goal'))     as goal,
                COALESCE(json_extract(lt.entry, '$.state'),    json_extract(n.metadata, '$.breadcrumbs.state'))    as state,
@@ -478,11 +549,26 @@ wv_pre_compact_context() (
           AND (json_extract(n.metadata, '$.trails') IS NOT NULL
                OR json_extract(n.metadata, '$.breadcrumbs') IS NOT NULL)
         ORDER BY n.updated_at DESC LIMIT 3;
-    " 2>/dev/null | jq -c '.' 2>/dev/null) || BREADCRUMBS="[]"
-    # Zero rows is empty output, not a failure, so the fallbacks above never
-    # fire for it and the snapshot read 'Active: ' (wv-fea2e9).
-    ACTIVE="${ACTIVE:-[]}" BLOCKED="${BLOCKED:-[]}"
-    LEARNINGS="${LEARNINGS:-[]}" BREADCRUMBS="${BREADCRUMBS:-[]}"
+    ") || unread+=",breadcrumbs"
+
+    # Active nodes with no trail entry: their breadcrumbs are otherwise just
+    # absent, which reads the same as a section with nothing to say.
+    local trailless
+    trailless=$(sqlite3 "$local_db" "
+        SELECT group_concat(id, ', ') FROM (
+            SELECT id FROM nodes
+            WHERE status='active'
+              AND json_extract(metadata, '$.trails') IS NULL
+              AND json_extract(metadata, '$.breadcrumbs') IS NULL
+            ORDER BY updated_at DESC LIMIT 5);
+    " 2>/dev/null) || { rc=$?; trailless="unread (sqlite3 exit $rc)"; unread+=",no_trail"; }
+
+    # The hook-run record notes what this run could not read; its readers
+    # match begin and end lines only.
+    if [ -n "$unread" ] && [ -n "${_WV_HOOK_RUN_LOG:-}" ]; then
+        printf '%s PreCompact unread %s %s\n' "$(date +%s)" "${BASHPID:-$$}" "${unread#,}" \
+            >> "$_WV_HOOK_RUN_LOG" 2>/dev/null || true
+    fi
 
     cat <<EOF
 Weave state (pre-compact snapshot):
@@ -493,4 +579,6 @@ Ready: $READY
 Learnings: $LEARNINGS
 Breadcrumbs: $BREADCRUMBS
 EOF
+    [ -z "$trailless" ] || echo "No trail entry: $trailless"
+    exit 0
 )

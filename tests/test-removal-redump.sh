@@ -18,7 +18,7 @@ export WV_TEST_SUITE=1  # the user's config.env cannot log this suite's wv calls
 export WV_CALL_SOURCE=test
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WV="$(cd "$SCRIPT_DIR/.." && pwd)/scripts/wv"
-TEST_DIR=$(mktemp -d)
+TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$TEST_DIR"' EXIT
 export WV_AGENT_ID="removal-redump-test-agent"
 export WV_REQUIRE_LEARNING=0
@@ -68,9 +68,15 @@ WV_HOT_ZONE="$X" WV_DB="$X/brain.db" "$WV" delete "$X1" --force >/dev/null 2>&1 
 check "delete from the override removed the throwaway node" \
     test "$(sqlite3 "$X/brain.db" "SELECT COUNT(*) FROM nodes WHERE id='$X1';")" = 0
 check "delete from the override left state.sql byte-identical" cmp -s "$TEST_DIR/state.before" "$WEAVE_DIR/state.sql"
-WV_HOT_ZONE="$X" WV_DB="$X/brain.db" "$WV" prune --age=1d >/dev/null 2>&1 || true
-check "prune from the override removed the old done node" \
-    test "$(sqlite3 "$X/brain.db" "SELECT COUNT(*) FROM nodes WHERE id='$X2';")" = 0
+# Prune refuses there (wv-9aba8b, wv-056f86): it would tombstone the node with
+# no row in this repository's archive, the cold tier a pruned node lives in. It
+# used to prune anyway, skip the archive, and print an archive path it never wrote.
+x_prune_rc=0
+x_prune_out=$(WV_HOT_ZONE="$X" WV_DB="$X/brain.db" "$WV" prune --age=1d 2>&1) || x_prune_rc=$?
+check "prune from the override refuses" test "$x_prune_rc" -ne 0
+check "...saying the database is not this repository's graph" grep -qF "is not this repository's graph" <<< "$x_prune_out"
+check "...and prunes nothing" \
+    test "$(sqlite3 "$X/brain.db" "SELECT COUNT(*) FROM nodes WHERE id='$X2';")" = 1
 check "prune from the override left state.sql byte-identical" cmp -s "$TEST_DIR/state.before" "$WEAVE_DIR/state.sql"
 check "no throwaway node reached the repository's archive" \
     sh -c "! grep -rqs -e '$X1' -e '$X2' '$WEAVE_DIR/archive'"

@@ -17,7 +17,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GEN="$ROOT/scripts/gen-procedures.sh"
 PROJECT="$ROOT/scripts/project-procedures.sh"
 MARKER='WEAVE-MANAGED-SKILL'
-TMP=$(mktemp -d)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'cd /tmp; rm -rf "$TMP"' EXIT
 
 mkproc() { # dir name adapters extra-lines...
@@ -128,7 +128,7 @@ bash "$PROJECT" --source="$E" --repo="$EREPO"
 F="$TMP/f"; FREPO="$TMP/frepo"; mkdir -p "$F" "$FREPO"
 mkproc "$F" delproc '[codex]' 'visibility: shared'
 bash "$PROJECT" --source="$F" --repo="$FREPO"
-ftmp=$(mktemp)
+ftmp=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 jq '.procedures += [{id:"manualx",description:"hand-authored",fallback:"x"}]' "$FREPO/.codex/weave.json" > "$ftmp" && mv "$ftmp" "$FREPO/.codex/weave.json"
 rm "$F/delproc.md"   # procedure deleted from canonical source
 bash "$PROJECT" --source="$F" --repo="$FREPO"

@@ -166,8 +166,12 @@ def _acquire_sync_lock(lock_dir: Path) -> TextIO:
     GitHub sync was silently skipped (wv-0ae4cb). It could never guard GitHub
     across machines either; that is weave_gh's dedupe.
 
-    Writes the current PID to the lock file so stale locks (from dead
-    processes) can be detected and recovered automatically.
+    The kernel releases a flock when its holder exits, so a dead holder never
+    blocks and needs no recovery. A failed flock therefore always means a live
+    holder: it is refused, never unlinked, whatever pid text the file holds.
+    That text is only for the message; it is empty while the holder sits
+    between its flock and its pid write. Unlinking on an unreadable or dead
+    pid let a second sync start beside the first on a new inode (wv-7b0a62).
 
     Returns the open file handle (keeps lock alive until process exits).
     """
@@ -195,31 +199,13 @@ def _acquire_sync_lock(lock_dir: Path) -> TextIO:
     if fh is not None:
         return fh
 
-    # Lock held — check if the holder is still alive
-    holder_pid: int | None = None
+    # Flock held: a live holder by construction. The pid text only names it.
     try:
-        holder_pid = int(lock_path.read_text(encoding="utf-8").strip())
-        os.kill(holder_pid, 0)  # signal 0: existence check only
-        log.error("Another sync is already running (pid %d, lock: %s)", holder_pid, lock_path)
-        sys.exit(1)
-    except (ValueError, FileNotFoundError):
-        log.warning("Stale lock file (unreadable pid), recovering...")
-    except ProcessLookupError:
-        log.warning("Stale lock detected (pid %d no longer running), recovering...", holder_pid)
-    except PermissionError:
-        # Process exists but owned by another user — treat as live
-        log.error("Another sync is already running (lock: %s)", lock_path)
-        sys.exit(1)
-
-    # Stale — unlink and retry once (safe: flock released when holder died)
-    try:
-        lock_path.unlink()
-    except FileNotFoundError:
-        pass
-    fh = _try_acquire(lock_path)
-    if fh is not None:
-        return fh
-    log.error("Could not acquire sync lock after stale recovery (lock: %s)", lock_path)
+        holder = lock_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        holder = ""
+    named = f"pid {holder}, " if holder.isdigit() else ""
+    log.error("Another sync is already running (%slock: %s)", named, lock_path)
     sys.exit(1)
 
 

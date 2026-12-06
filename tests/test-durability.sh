@@ -407,9 +407,11 @@ setup_test_env
 node_id=$("$WV" add "node to delete" 2>/dev/null | grep -oE 'wv-[a-f0-9]+')
 "$WV" delete "$node_id" --force 2>/dev/null
 
-# Verify node is gone
+# Verify node is gone: no live row, and show names the id as removed (wv-9aba8b
+# made show say where a removed id is, wv-008d59).
+assert_equals "0" "$(sqlite3 "$WV_DB" "SELECT COUNT(*) FROM nodes WHERE id='$node_id';")" "Node deleted successfully"
 node_check=$("$WV" show "$node_id" 2>&1 || true)
-assert_contains "$node_check" "not found" "Node deleted successfully"
+assert_contains "$node_check" "node '$node_id' was removed by" "show names the deleted node as removed"
 
 # ─── gh-close ownership guard (shared gh_issue) ─────────────────────────
 # Regression: the survivor query must CAST json_extract to TEXT — gh_issue is
@@ -432,8 +434,9 @@ assert_contains "$dry_out" "would NOT be closed" "dry-run flags shared gh_issue 
 # Real delete: guard must skip the gh close but still delete the node
 del_out=$("$WV" delete "$owner_a" --force 2>&1 || true)
 assert_contains "$del_out" "Skipped closing GitHub issue #4242" "delete skips closing a shared gh issue"
+assert_equals "0" "$(sqlite3 "$WV_DB" "SELECT COUNT(*) FROM nodes WHERE id='$owner_a';")" "shared-issue node still deleted"
 node_check=$("$WV" show "$owner_a" 2>&1 || true)
-assert_contains "$node_check" "not found" "shared-issue node still deleted"
+assert_contains "$node_check" "node '$owner_a' was removed by" "show names the shared-issue node as removed"
 
 # Sole owner: dry-run reports the close would happen
 dry_b=$("$WV" delete "$owner_b" --dry-run 2>&1)

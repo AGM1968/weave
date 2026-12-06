@@ -9,8 +9,8 @@
 # branch already includes its operation's rules.
 
 WV_POLICY_SCHEMA="weave.policy-rules.v1"
-WV_POLICY_CONTRACT_VERSION="1.14.0"
-WV_POLICY_IDENTITY="2642efe275e5f856b9b84d8aff40fb9f285a1ad71baf4d928b5f304ad9658052"
+WV_POLICY_CONTRACT_VERSION="1.15.0"
+WV_POLICY_IDENTITY="e981762fe05c3f15e03aff5df07f74d968c75044fcc288c95e73cbad8060aced"
 
 _wv_policy_applicable() {
     case "${1}:${2-}" in
@@ -34,9 +34,9 @@ _wv_policy_applicable() {
         resolve) printf %s "close_children_accounted close_complexity_ceiling close_tests_not_red close_trend_not_deteriorating completion_scope_integrity"; return 0 ;;
         ship) printf %s "close_awaits_human_verification close_children_accounted close_complexity_ceiling close_requires_learning close_requires_quality_evidence close_tests_not_red close_trend_not_deteriorating completion_scope_integrity finding_close_requires_violation_type learning_overlap_advisory"; return 0 ;;
         ship-agent) printf %s "close_awaits_human_verification close_children_accounted close_complexity_ceiling close_requires_learning close_requires_quality_evidence close_tests_not_red close_trend_not_deteriorating completion_scope_integrity finding_close_requires_violation_type learning_overlap_advisory"; return 0 ;;
-        sync) printf %s "sync_shrink_floor"; return 0 ;;
+        sync) printf %s "sync_shrink_floor sync_state_writer_base"; return 0 ;;
         update) printf %s "close_children_accounted close_complexity_ceiling close_tests_not_red close_trend_not_deteriorating completion_scope_integrity reopen_requires_explicit_intent"; return 0 ;;
-        work) printf %s "claim_ownership reopen_requires_explicit_intent reserved_slot_claim"; return 0 ;;
+        work) printf %s "active_node_not_blocked claim_ownership reopen_requires_explicit_intent reserved_slot_claim"; return 0 ;;
     esac
     return 0
 }

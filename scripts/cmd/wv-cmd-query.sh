@@ -18,8 +18,9 @@ _query_resolve_key() {
         type|node_kind) wv_kind_sql n ;;
         # Virtual generated column — faster than json_extract
         priority) echo "n.priority" ;;
-        # Computed: days since promoted_at (finding-specific; NULL for non-findings)
-        stale)    echo "(julianday('now') - julianday(json_extract(n.metadata, '\$.promoted_at')))" ;;
+        # Computed: days since a finding was promoted (promoted_at, else created_at;
+        # wv_finding_promoted_sql). Findings only: NULL for other kinds.
+        stale)    echo "(CASE WHEN $(wv_kind_sql n) = 'finding' THEN julianday('now') - julianday($(wv_finding_promoted_sql n)) END)" ;;
         hygiene)  echo "json_extract(n.metadata, '\$.learning_hygiene')" ;;
         *)
             [[ "$key" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]] || {
@@ -206,9 +207,13 @@ _query_build_sql() {
         oldest)      order_sql="n.created_at ASC" ;;
         relevance)   order_sql="rank" ;;
         hygiene)     order_sql="json_extract(n.metadata, '\$.learning_hygiene') DESC" ;;
-        stale)       order_sql="json_extract(n.metadata, '\$.promoted_at') ASC" ;;
+        stale)       order_sql="$(wv_finding_promoted_sql n) ASC" ;;
         connections) order_sql="(SELECT COUNT(*) FROM edges WHERE source=n.id OR target=n.id) DESC" ;;
-        *)           order_sql="n.created_at DESC" ;;
+        # wv-f888c5: unset priority ranks as the default, 2.
+        priority)    order_sql="COALESCE(n.priority, 2) ASC, n.created_at DESC" ;;
+        # cmd_query refuses an unknown order before this point; a caller that
+        # reaches here with one gets an error, never a silent recency sort.
+        *)           echo "Error: unknown order: $order" >&2; return 1 ;;
     esac
 
     # Empty or "0" limit means unbounded (no LIMIT clause)
@@ -419,11 +424,11 @@ without the key).
 
 Keys: id, text, status, type (the node kind; node_kind is the same), priority, alias,
       created_at, updated_at,
-      stale (days since promoted_at — findings only), hygiene, or any metadata field
+      stale (days since promotion: promoted_at, else created_at — findings only), hygiene, or any metadata field
       edge-type=<type>   nodes that have edges of a given type (e.g. edge-type=blocks)
       edge-type!=<type>  nodes that lack edges of a given type
 
-Order: recent (default), oldest, relevance (MATCH only), hygiene, stale, connections
+Order: recent (default), oldest, relevance (MATCH only), hygiene, stale, connections, priority (unset = 2)
 Include: text (default), learning, finding, hygiene
 Format: table (default), json (nested metadata), short (ids only)
 
@@ -473,7 +478,24 @@ cmd_query() {
         shift
     done
 
-    db_ensure
+    # wv-f888c5: an unknown order or format used to fall through to recency or
+    # the table silently; the MCP schema advertised values the CLI ignored.
+    # These lists and the help's Order:/Format: lines are what the MCP parity
+    # suite holds weave_query's enums to.
+    case "$order" in
+        recent|oldest|relevance|hygiene|stale|connections|priority) ;;
+        *)
+            echo "Error: unknown --order=$order (valid: recent, oldest, relevance, hygiene, stale, connections, priority)" >&2
+            return 1 ;;
+    esac
+    case "$format" in
+        table|json|short) ;;
+        *)
+            echo "Error: unknown --format=$format (valid: table, json, short)" >&2
+            return 1 ;;
+    esac
+
+    wv_require_graph || return 1
 
     local has_learning_fts=0
     for p in "${predicates[@]}"; do

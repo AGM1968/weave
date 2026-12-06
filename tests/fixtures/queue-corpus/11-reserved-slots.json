@@ -1,0 +1,92 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "reserved-slots",
+  "shape": "reserved-slot-nodes",
+  "summary": "Two nodes held for a counted evidence capture beside ordinary backlog; the reservation must not read as backlog.",
+  "provenance": {
+    "observed": "2026-09-25",
+    "nodes": [
+      "wv-776e45",
+      "wv-7d2857"
+    ],
+    "note": "reserved E5 slots indistinguishable from backlog"
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-26",
+    "basis": "judge panel 180935b26 (docs/findings/judge-queue-labels-s0-2026-11-26) and owner rulings on Q5, Q8"
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-0b001",
+        "text": "fix: repeated flag keeps only the last value",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "e5_reserved": true
+        }
+      },
+      {
+        "id": "wv-0b002",
+        "text": "fix: a rate must count repaired findings",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "e5_reserved": true
+        }
+      },
+      {
+        "id": "wv-0b003",
+        "text": "fix: a help line is out of date",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      }
+    ],
+    "edges": []
+  },
+  "expected": {
+    "wv-0b001": {
+      "disposition": "blocked",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "reasons": [
+        "reserved_slot"
+      ]
+    },
+    "wv-0b002": {
+      "disposition": "blocked",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "reasons": [
+        "reserved_slot"
+      ]
+    },
+    "wv-0b003": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan"
+    }
+  }
+}

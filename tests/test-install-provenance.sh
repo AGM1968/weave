@@ -392,7 +392,49 @@ test_worktree_source_is_compared() {
     git -C "$SRC" worktree remove --force "$wt" >/dev/null 2>&1
 }
 
+test_wv_update_source_choice() {
+    # wv-745df4: wv-update ran the current repository's install.sh whenever it
+    # had install.sh and scripts/wv, so in a consumer with its own installer it
+    # executed that installer. The source is now --source=<dir>, else the
+    # checkout recorded at install time, else the download; the working
+    # directory never chooses it. Fake sources leave a marker instead of
+    # installing, and a curl stub stands in for the download.
+    echo "-- wv-update runs an explicit or recorded source, never the cwd's install.sh"
+    run_install
+    local upd="$BIN_DIR/wv-update" w="$TEST_DIR/wvu" rc
+    assert_contains "$(grep '^RECORDED_SOURCE=' "$upd")" "$SRC" \
+        "the generated wv-update records the checkout it was installed from"
+    mkdir -p "$w/consumer/scripts" "$w/explicit/scripts" "$w/recorded/scripts" "$w/bin"
+    local d
+    for d in consumer explicit recorded; do
+        printf '#!/bin/bash\ntouch "%s/ran-%s"\n' "$w" "$d" > "$w/$d/install.sh"
+        printf '#!/bin/bash\n' > "$w/$d/scripts/wv"
+    done
+    git -C "$w/consumer" init -q; git -C "$w/recorded" init -q
+    printf '#!/bin/bash\necho "touch %s/ran-download"\n' "$w" > "$w/bin/curl"; chmod +x "$w/bin/curl"
+    _wvu() {  # _wvu <script> [args...] -> exit code; runs inside the consumer
+        local s="$1"; shift
+        rm -f "$w"/ran-*
+        ( cd "$w/consumer" && PATH="$w/bin:$PATH" HOME="$HOME_DIR" bash "$s" "$@" ) >/dev/null 2>&1
+    }
+    _ran() { local f out=""; for f in "$w"/ran-*; do [ -e "$f" ] && out="$out ${f##*/ran-}"; done; echo "${out# }"; }
+
+    rc=0; _wvu "$upd" --source="$w/explicit" || rc=$?
+    assert_equals "0 explicit" "$rc $(_ran)" "--source runs that checkout's installer, not the consumer's"
+    sed "s|^RECORDED_SOURCE=.*|RECORDED_SOURCE=$w/recorded|" "$upd" > "$w/upd-recorded"
+    rc=0; _wvu "$w/upd-recorded" || rc=$?
+    assert_equals "0 recorded" "$rc $(_ran)" "with no --source, the recorded checkout runs, not the consumer's"
+    sed "s|^RECORDED_SOURCE=.*|RECORDED_SOURCE=''|" "$upd" > "$w/upd-none"
+    rc=0; _wvu "$w/upd-none" || rc=$?
+    assert_equals "0 download" "$rc $(_ran)" "with no recorded checkout, it downloads, not the consumer's"
+    rc=0; _wvu "$upd" --source="$w/nowhere" || rc=$?
+    assert_equals "2 " "$rc $(_ran)" "a --source that is not a Weave checkout is refused before anything runs"
+    rc=0; _wvu "$upd" --bogus || rc=$?
+    assert_equals "2 " "$rc $(_ran)" "an unknown argument is refused before anything runs"
+}
+
 test_clean_source_records_clean_install
+test_wv_update_source_choice
 test_worktree_source_is_compared
 test_install_under_live_sessions
 test_untracked_files_count_as_dirty

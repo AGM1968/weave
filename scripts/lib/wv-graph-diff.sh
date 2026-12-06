@@ -150,6 +150,58 @@ _wv_graph_diff_inspect() {
     echo "${have}lineage=${lin}"
 }
 
+# _wv_graph_identity_sql <table> <lineage> — the rows of one durable table as
+# wv_graph_diff compares them, one JSON array per line in key order: the same
+# columns, so two copies the diff calls identical have one identity and a
+# difference the diff reports changes it (wv-56cb66). Per-row created_at and
+# updated_at are not compared by the diff and are not hashed here.
+_wv_graph_identity_sql() {
+    local nl="" el=""
+    [ "${2:-1}" = 1 ] && { nl=", lineage_seq, lineage_actor"; el=", lineage_seq, lineage_actor"; }
+    case "$1" in
+        nodes) echo "SELECT json_array(id, text, status, metadata, alias$nl) FROM nodes ORDER BY id;" ;;
+        edges) echo "SELECT json_array(source, target, type, weight, context$el) FROM edges ORDER BY source, target, type;" ;;
+        node_files) echo "SELECT json_array(node_id, path) FROM node_files ORDER BY node_id, path;" ;;
+        tombstones) echo "SELECT json_array(kind, id, lineage_seq, lineage_actor) FROM tombstones ORDER BY kind, id;" ;;
+        *) return 1 ;;
+    esac
+}
+
+# wv_graph_identity <db> — "sha256:<hex>" over the durable tables as
+# wv_graph_diff compares them, rows in key order, and the replay clock. It is
+# the graph part of the work-order queue identity: a saved queue whose graph
+# identity no longer matches was computed from another graph. Read-only; a
+# durable table with no row query, or a database that is not a Weave graph, is
+# an error, never an empty identity.
+wv_graph_identity() {
+    local db="${1:-}" inspect lin table sql out acc=""
+    if [ -z "$db" ] || [ ! -s "$db" ]; then
+        echo "wv_graph_identity: no database at '${db}'" >&2
+        return 2
+    fi
+    inspect=$(_wv_graph_diff_inspect "$db") || return 2
+    lin="${inspect##*lineage=}"
+    for table in "${WV_DURABLE_TABLES[@]}"; do
+        if ! sql=$(_wv_graph_identity_sql "$table" "$lin"); then
+            echo "wv_graph_identity: no row query for durable table '$table'" >&2
+            return 2
+        fi
+        case " $inspect " in *" $table "*) ;; *) acc+="table $table absent"$'\n'; continue ;; esac
+        if ! out=$(sqlite3 -cmd "PRAGMA query_only=1" "file:$db?mode=rw" "$sql" 2>&1); then
+            echo "wv_graph_identity: cannot read $table in $db: ${out//$'\n'/ }" >&2
+            return 2
+        fi
+        acc+="table $table"$'\n'"$out"$'\n'
+    done
+    if ! out=$(sqlite3 -cmd "PRAGMA query_only=1" "file:$db?mode=rw" "$(wv_replay_clock_sql main)" 2>&1); then
+        echo "wv_graph_identity: cannot read the replay clock of $db: ${out//$'\n'/ }" >&2
+        return 2
+    fi
+    acc+="replay_clock $out"$'\n'
+    out=$(printf '%s' "$acc" | sha256sum) || { echo "wv_graph_identity: sha256sum failed" >&2; return 2; }
+    printf 'sha256:%s\n' "${out%% *}"
+}
+
 # wv_graph_diff <first.db> <second.db> — compare two copies of one graph over
 # every durable table, read-only. Prints each difference and a verdict.
 # Exit 0 identical, 1 different, 2 unusable arguments or a database that is

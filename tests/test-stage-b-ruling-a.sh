@@ -20,7 +20,7 @@ export WV_CALL_SOURCE=test
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-TMP=$(mktemp -d)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
 echo "=== Stage B ruling A: creates and patches are detector inputs ==="

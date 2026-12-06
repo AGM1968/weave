@@ -569,8 +569,8 @@ _potu_lint_one() (
         if [ -n "$_pel_rel" ] && [ "$_pel_rel" != . ]; then
             if command -v prettier &> /dev/null && [ -f "$FILE_PATH" ]; then
                 if ! prettier --check "$FILE_PATH" &> /dev/null; then
-                    FORMATTED=$(mktemp)
-                    RESULT=$(mktemp)
+                    FORMATTED=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
+                    RESULT=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
                     # Format to a temp file and write back only a complete result, in
                     # place so the file keeps its mode.
                     if prettier "$FILE_PATH" > "$FORMATTED" 2>/dev/null; then
@@ -600,8 +600,17 @@ _potu_lint_one() (
             exit 0
             ;;
         */scripts/*.sh|*/scripts/wv|*/.claude/hooks/*.sh)
+            # wv-3821ec: only the checkout Weave was installed from has an
+            # installed copy to go stale. The binding is the source-path that
+            # install.sh records (the one the drift advisory reads), never the
+            # presence of an install.sh, which a consumer's own installer has
+            # too. Owner ruling 2026-12-03: interim until the development
+            # profile (wv-bb6e5d) declares it.
             REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || echo "")
-            if [ -n "$REPO_ROOT" ] && [ -x "$REPO_ROOT/install.sh" ]; then
+            local _potu_src=""
+            _potu_src=$(cat "${WV_CONFIG_DIR:-$HOME/.config/weave}/source-path" 2>/dev/null || true)
+            if [ -n "$REPO_ROOT" ] && [ -n "$_potu_src" ] && [ -d "$_potu_src" ] \
+                && [ "$(cd "$REPO_ROOT" && pwd -P)" = "$(cd "$_potu_src" && pwd -P)" ]; then
                 printf "Edited installed source (%s) — run ./install.sh before committing, or wv doctor / the pre-commit drift gate will report 'hook drift (stale)'.\n" "$FILE_PATH"
                 exit 0
             fi

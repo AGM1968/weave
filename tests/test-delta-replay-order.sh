@@ -19,7 +19,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WV="$REPO_ROOT/scripts/wv"
 
-TEST_DIR=$(mktemp -d)
+TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$TEST_DIR"' EXIT
 export WV_HOT_ZONE="$TEST_DIR/hot"
 WV_DB="$TEST_DIR/hot/brain.db"   # not exported — see test-tombstone-reconcile.sh
@@ -126,11 +126,8 @@ rm -rf "$WV_HOT_ZONE"; mkdir -p "$WV_HOT_ZONE"
 present "$N" && ok "a load with a working listing brings the deltas back" \
     || bad "the load after the refusals lost $N"
 
-# The same class elsewhere: a walk that fails is never a clean result.
-rc=0; err=$(PATH="$TEST_DIR/no-v1:$PATH" "$WV" compact --dry-run 2>&1) || rc=$?
-{ [ "$rc" -ne 0 ] && grep -q 'could not list' <<<"$err"; } \
-    && ok "compact: a failed walk is an error, not 'no delta files older than'" \
-    || bad "compact: a failed walk reported (rc=$rc): $err"
+# The same class elsewhere: a walk that fails is never a clean result. (The
+# compact age mode's walk was checked here until the mode was retired, wv-00a3ba.)
 out=$(PATH="$TEST_DIR/no-v2:$PATH" "$WV" doctor 2>&1 || true)
 grep -q 'could not list the v2 operations' <<<"$out" \
     && ok "doctor: a failed v2 walk is a failed check, not a clean catalog" \

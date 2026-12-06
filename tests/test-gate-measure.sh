@@ -105,8 +105,10 @@ check "analyze reports lane time only over gates that recorded it" "2 8 21 0.58 
     "$(jq -r '.phases[] | select(.phase == "lanes") | "\(.lane_gates) \(.lanes_p50_s|floor) \(.lanes_p90_s|floor) \(.lanes_share_of_wall) \(.protected_p50_s|floor) \(.protected_p90_s|floor)"' <<< "$_gm_out")"
 check "...and phases with no lane record report none" "0 null" \
     "$(jq -r '.phases[] | select(.phase == "pre-commit") | "\(.lane_gates) \(.lanes_p50_s)"' <<< "$_gm_out")"
-check "the costliest lane paths are named with their reruns" "scripts/lib/a.sh 24 2 0|scripts/lib/b.sh 6 1 1" \
-    "$(jq -r '[.costly_lanes[] | "\(.path) \(.total_s|floor) \(.runs) \(.reran)"] | join("|")' <<< "$_gm_out")"
+# These rows carry only the old reuse mark (reused), which said what a lane was
+# allowed, not what it ran: they count as unlabelled, never as reruns (wv-e7456f).
+check "the costliest lane paths are named, mark-only rows unlabelled" "scripts/lib/a.sh 24 2 0 2|scripts/lib/b.sh 6 1 0 1" \
+    "$(jq -r '[.costly_lanes[] | "\(.path) \(.total_s|floor) \(.runs) \(.reran) \(.unlabelled)"] | join("|")' <<< "$_gm_out")"
 check "the text report shows the lane line, naming its scheduler" "1" \
     "$(WV_MODE=full "$WV" analyze gates 2>/dev/null | grep -c 'candidate lanes (fixed-share) in 2 gates: lanes p50 8')"
 # Lane figures are segmented by scheduler revision, never blended (wv-428a92):
@@ -123,6 +125,16 @@ check "...and each revision keeps its own figures, the older ones unchanged" "fi
 _gm_text=$(WV_MODE=full "$WV" analyze gates 2>/dev/null)
 check "the text report gives each revision its own line" "1 1" \
     "$(grep -c 'candidate lanes (fixed-share) in 2 gates' <<< "$_gm_text") $(grep -c 'candidate lanes (shared-slots) in 1 gates' <<< "$_gm_text")"
+# A lane that recorded its suite counts (wv-e7456f) is a rerun only when its
+# pool ran a suite; one that reused every suite is not, whatever its mark.
+"$WV" test-record gate --gate --phase=lanes-counted --gate-id=l6 --exit=0 --duration=10000 --started-ms=1792000300000 \
+    --lanes='[{"path":"scripts/lib/c.sh","reuse_allowed":false,"suites_reused":3,"suites_ran":0,"ms":1000,"jobs":4,"rc":0},{"path":"scripts/lib/c.sh","reuse_allowed":true,"suites_reused":1,"suites_ran":2,"ms":3000,"jobs":4,"rc":0}]' \
+    --lanes-ms=4000 --lanes-started-ms=1792000305000 >/dev/null 2>&1
+_gm_out=$("$WV" analyze gates --json 2>/dev/null)
+check "reran counts lanes whose pool ran a suite, from their recorded counts" "scripts/lib/c.sh 2 1 0" \
+    "$(jq -r '.costly_lanes[] | select(.path == "scripts/lib/c.sh") | "\(.path) \(.runs) \(.reran) \(.unlabelled)"' <<< "$_gm_out")"
+check "...and the text report says so" "over 2 lanes, 1 ran suites" \
+    "$(WV_MODE=full "$WV" analyze gates 2>/dev/null | grep 'scripts/lib/c.sh ' | sed 's/.*s \(over .*\)$/\1/')"
 
 # ── host pressure over a gate (wv-58b10e) ──
 # PSI some-stall totals (µs) at the gate's start and end become each kind's
@@ -153,6 +165,28 @@ check "the hooks' reader takes each kind's some total" "123,456" \
 check "...and reads nothing where the kernel has no PSI" "" \
     "$(# shellcheck source=scripts/lib/wv-gate-pool.sh
     source "$_gm_lib" && WV_PRESSURE_DIR="$TMP/nopsi" gate_pressure_totals 2>&1)"
+# Memory stalls, some and full (wv-f59b35), in their own phase so the stall
+# phase above keeps its counts.
+printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=70\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=30\n' > "$TMP/psi/memory"
+check "the reader adds memory's some and full totals where the kernel has them" "123,456,70,30" \
+    "$(# shellcheck source=scripts/lib/wv-gate-pool.sh
+    source "$_gm_lib" && WV_PRESSURE_DIR="$TMP/psi" gate_pressure_totals)"
+"$WV" test-record gate --gate --phase=stall-mem --gate-id=m1 --exit=0 --duration=10000 \
+    --pressure-start=1000000,500000,0,0 --pressure-end=3000000,600000,4000000,1000000 >/dev/null 2>&1
+check "a gate record carries memory stalls and their shares of wall" \
+    '{"cpu_some_ms":2000,"io_some_ms":100,"cpu_some_share":0.2,"io_some_share":0.01,"mem_some_ms":4000,"mem_full_ms":1000,"mem_some_share":0.4,"mem_full_share":0.1}' \
+    "$(tail -1 "$GATES" | jq -c '.pressure')"
+"$WV" test-record gate --gate --phase=stall-mem --gate-id=m2 --exit=0 --duration=10000 \
+    --pressure-start=1000000,500000 --pressure-end=3000000,600000,4000000,1000000 >/dev/null 2>&1
+check "a reading without memory at one end keeps CPU and IO only" '["cpu_some_ms","cpu_some_share","io_some_ms","io_some_share"]' \
+    "$(tail -1 "$GATES" | jq -c '.pressure | keys')"
+"$WV" test-record gate --gate --phase=stall-mem --gate-id=m3 --exit=0 --duration=10000 \
+    --pressure-start=1000000,500000,9,9 --pressure-end=3000000,600000,4,4 >/dev/null 2>&1
+check "memory counters that went back are left out, CPU and IO kept" '["cpu_some_ms","cpu_some_share","io_some_ms","io_some_share"]' \
+    "$(tail -1 "$GATES" | jq -c '.pressure | keys')"
+"$WV" test-record gate --gate --phase=stall-mem --gate-id=m4 --exit=0 --duration=10000 \
+    --pressure-start=1,2,3 --pressure-end=4,5,6 >/dev/null 2>&1
+check "a three-field reading records no pressure" "false" "$(tail -1 "$GATES" | jq -r 'has("pressure")')"
 _gm_out=$("$WV" analyze gates --json 2>/dev/null)
 check "analyze reports stall shares over the gates that recorded them" "3 2 0.2 0.6 0.01 0.1" \
     "$(jq -r '.phases[] | select(.phase == "stall") | "\(.gates) \(.pressure_gates) \(.cpu_stall_p50) \(.cpu_stall_p90) \(.io_stall_p50) \(.io_stall_p90)"' <<< "$_gm_out")"
@@ -252,6 +286,22 @@ check "the tree splits a series into same-tree retries and fix iterations, tree-
 check "...and the text report shows the split" "1" \
     "$(WV_MODE=full "$WV" analyze gates --gate-log="$CYC" 2>/dev/null | grep -c 'over 2 tree-bound series: 1 same-tree retries, 1 fix iterations')"
 
+# ── why each suite was selected (wv-2e152e) ──
+# The gate passes its selection as wv impact --suites printed it, in a file;
+# the record keeps the same reasons, merged per suite.
+printf '%s' '[{"name":"tests/test-a.sh","reasons":[{"rule":"row","match":"src/a.py","maps":["m"]},{"rule":"changed-suite","match":"tests/test-a.sh"}]},{"name":"tests/test-a.sh","reasons":[{"rule":"row","match":"src/a.py","maps":["m"]}]},{"name":"tests/test-b.sh","reasons":[{"rule":"default","match":"[default]","maps":["m"]}]}]' > "$TMP/sel.json"
+"$WV" test-record gate --gate --phase=why --gate-id=w1 --exit=0 --duration=5 --reasons-file="$TMP/sel.json" >/dev/null 2>&1
+check "a gate record carries each suite's reasons as impact gave them, one entry per suite" \
+    '{"tests/test-a.sh":[{"rule":"row","match":"src/a.py","maps":["m"]},{"rule":"changed-suite","match":"tests/test-a.sh"}],"tests/test-b.sh":[{"rule":"default","match":"[default]","maps":["m"]}]}' \
+    "$(tail -1 "$GATES" | jq -c '.reasons')"
+printf 'not json' > "$TMP/bad.json"
+"$WV" test-record gate --gate --phase=why --gate-id=w2 --exit=0 --duration=5 --reasons-file="$TMP/bad.json" >/dev/null 2>&1
+check "an unreadable selection records the gate without reasons" "w2 false" \
+    "$(tail -1 "$GATES" | jq -r '"\(.gate_id) \(has("reasons"))"')"
+"$WV" test-record gate --gate --phase=why --gate-id=w3 --exit=0 --duration=5 --reasons-file="$TMP/absent.json" >/dev/null 2>&1
+check "a missing selection file records the gate without reasons" "w3 false" \
+    "$(tail -1 "$GATES" | jq -r '"\(.gate_id) \(has("reasons"))"')"
+
 # ── a test run without its own log never writes the user's durable history ──
 fakehome="$TMP/home"; mkdir -p "$fakehome"
 (
@@ -269,6 +319,30 @@ check "a test run with no log of its own leaves the default logs unwritten" "abs
 )
 check "a real (non-test) run still writes the default gate log" "real" \
     "$(jq -r '.gate_id' "$fakehome/.local/share/weave/gate_runs.jsonl" 2>/dev/null)"
+
+# ── suite outcomes and reuse (L0 of the gate-tax proposal, wv-f8c0ae) ──
+# A log of its own, so these records cannot move the counts above.
+OG="$TMP/outcome_gates.jsonl"
+o1="$TMP/o1.tsv"; o2="$TMP/o2.tsv"
+printf 'tests/test-a.sh\treused\tsnapshot-v1:%064d\ntests/test-b.sh\tran\texit=0;stale\ntests/test-c.sh\tran\texit=0;checkout\n' 0 > "$o1"
+printf 'tests/test-a.sh\tran\texit=1;unknown\ntests/test-z.sh\tdropped_absent\tsuggestion\n' > "$o2"
+WV_GATE_LOG="$OG" "$WV" test-record gate --gate --phase=pre-commit --gate-id=o1 --exit=0 --duration=10 \
+    --suites=tests/test-a.sh,tests/test-b.sh,tests/test-c.sh --outcomes-file="$o1" >/dev/null 2>&1
+WV_GATE_LOG="$OG" "$WV" test-record gate --gate --phase=pre-commit --gate-id=o2 --exit=1 --duration=10 \
+    --suites=tests/test-a.sh,tests/test-d.sh --outcomes-file="$o2" >/dev/null 2>&1
+WV_GATE_LOG="$OG" "$WV" test-record gate --gate --phase=pre-commit --gate-id=o3 --exit=0 --duration=10 \
+    --suites=tests/test-a.sh --outcomes-file="$TMP/absent.tsv" >/dev/null 2>&1
+check "an outcomes file becomes outcomes: {suite: {outcome, detail}}" "reused ran exit=0;stale" \
+    "$(sed -n 1p "$OG" | jq -r '"\(.outcomes["tests/test-a.sh"].outcome) \(.outcomes["tests/test-b.sh"].outcome) \(.outcomes["tests/test-b.sh"].detail)"')"
+check "...and a missing outcomes file adds no field" "false" "$(sed -n 3p "$OG" | jq -r 'has("outcomes")')"
+r=$(WV_GATE_LOG="$OG" "$WV" analyze gates --json 2>/dev/null | jq -c '.reuse["pre-commit"]')
+check "reuse counts only gates with outcomes" "2" "$(jq -r '.gates' <<< "$r")"
+check "a candidate is a reused or a frozen-but-not-reused suite, never a checkout run" "1 of 3" \
+    "$(jq -r '"\(.reused) of \(.reuse_candidates)"' <<< "$r")"
+check "...with its hit rate and Wilson interval" "0.333 0.061 0.792" \
+    "$(jq -r '"\(.hit_rate) \(.hit_rate_low) \(.hit_rate_high)"' <<< "$r")"
+check "every reason a suite ran is counted" '{"checkout":1,"stale":1,"unknown":1}' "$(jq -cS '.not_reused' <<< "$r")"
+check "a selected suite with no outcome is counted, not hidden" "1" "$(jq -r '.selected_without_outcome' <<< "$r")"
 
 echo "Results: $pass/$run passed"
 [ "$pass" -eq "$run" ]

@@ -119,6 +119,38 @@ check "the report warns" "${report%% *}" "warn"
 [[ "$report" == *"acyclic:$z->$x (blocks)"* ]] && ok "the report names the planted blocks cycle" ||
     bad "the report names the planted blocks cycle" "$report"
 w show "$p" >/dev/null 2>&1 && ok "reading a graph with violations still works (D4)" || bad "reading a graph with violations still works (D4)"
+
+echo "=== wv edge-types --broken lists every violation with its repair (wv-f6dab8) ==="
+# The doctor message cited contracts/edge-types-v1.json, which consumers do not
+# have; it now names the listing, and each class's stated repair clears it.
+[[ "$report" == *"wv edge-types --broken"* && "$report" != *"contracts/"* ]] && ok "doctor names the listing, not a contract path" ||
+    bad "doctor names the listing, not a contract path" "$report"
+notes=$(lib 'wv_edge_violation_report_sql' | sed -n '/AS repair,/,/AS note/p' | grep -oE "WHEN '[a-z_]+'" | grep -oE "'[a-z_]+'" | tr -d "'" | sort -u | paste -sd' ' -)
+check "every contract invariant has a stated repair note" "$notes" "$contract"
+sn_old=$(add "a planted older fix"); sn_new=$(add "a planted newer pitfall")
+age "$sn_old" "2026-01-01 00:00:00"; age "$sn_new" "2026-02-01 00:00:00"
+fe_a=$(add "task(x): planted one"); fe_b=$(add "task(x): planted two")
+sqlite3 "$DB" "INSERT INTO edges(source,target,type,weight,context) VALUES('$sn_old','$sn_new','addresses',1.0,'{}');
+               INSERT INTO edges(source,target,type,weight,context) VALUES('$fe_a','$fe_b','resolves',1.0,'{}');"
+listing=$(w edge-types --broken 2>&1)
+[[ "$listing" == *"source_newer"*"$sn_old -> $sn_new (addresses)"* ]] && ok "the listing names a source_newer edge" || bad "the listing names a source_newer edge" "$listing"
+[[ "$listing" == *"repair: wv unlink $fe_a $fe_b --type=resolves && wv link $fe_a $fe_b --type=relates_to"* ]] &&
+    ok "the listing states the repair for a finding_endpoint edge" || bad "the listing states the repair for a finding_endpoint edge" "$listing"
+broken_json=$(w edge-types --broken --json 2>/dev/null)
+check "--json lists every violation (1 supersedes, 3 cycle edges, 2 planted)" "$(jq 'length' <<< "$broken_json")" "6"
+check "--json gives every row a repair and a note" "$(jq '[.[] | select((.repair // "") == "" or (.note // "") == "")] | length' <<< "$broken_json")" "0"
+# Apply the stated repairs; for the cycle only the planted edge's, since
+# unlinking one cycle edge breaks it and later sections keep x -> y -> z.
+wv() { w "$@"; }
+while IFS= read -r repair; do
+    eval "$repair" >/dev/null 2>&1 || bad "the stated repair runs" "$repair"
+done < <(jq -r --arg z "$z" '.[] | select(.invariant != "acyclic" or .source == $z) | .repair' <<< "$broken_json")
+unset -f wv
+check "the stated repairs leave no violation" "$(w edge-types --broken --json 2>/dev/null | jq 'length')" "0"
+check "doctor passes after the repairs" "$(doctor_check "edge invariants" | cut -d' ' -f1)" "pass"
+check "the source_newer repair keeps the edge, reversed" "$(edges "$sn_new" "$sn_old" addresses)" "1"
+check "the target_newer_or_declared repair declares the replacement" "$(sqlite3 "$DB" "SELECT json_extract(metadata,'\$.superseded_by') FROM nodes WHERE id='$q';")" "$p"
+check "a clean graph lists nothing" "$(w edge-types --broken 2>&1)" "Every stored edge keeps its type's invariant."
 sqlite3 "$DB" "DELETE FROM edges WHERE (source='$q' AND target='$p') OR (source='$z' AND target='$x');"
 
 echo "=== wv doctor names a dangling edge (wv-477035) ==="

@@ -87,6 +87,7 @@ from weave_quality.db import (
     worktree_drift,
 )
 from weave_quality.listing import directory_entries, repo_files
+from weave_quality import overrides as quality_overrides
 from weave_quality.git_metrics import (
     working_tree_blob_shas,
     build_file_state,
@@ -2031,6 +2032,42 @@ def _shadowed_managed_pattern_ids(repo: Path) -> list[str]:
     return ids
 
 
+def _unrecorded_shadows(repo: Path, shadowed_ids: list[str]) -> dict[str, list[str]]:
+    """Drop shadows recorded as deliberate overrides; map the rest to note lines.
+
+    A record matches only while the installed managed rule keeps the sha256 it
+    was compared against (wv-9857f1). A changed managed rule, an unrecorded
+    shadow, a managed file that cannot be read and an unreadable record all
+    keep the warning; the last two say why.
+    """
+    if not shadowed_ids:
+        return {}
+    try:
+        record = quality_overrides.load(repo)
+    except quality_overrides.OverridesError as exc:
+        return {rule_id: [f"{exc}; reported as unrecorded"] for rule_id in shadowed_ids}
+    managed_dir = _installed_managed_pattern_dir()
+    warn: dict[str, list[str]] = {}
+    for rule_id in shadowed_ids:
+        managed = managed_dir / f"{rule_id}.yaml"
+        try:
+            state, sha = quality_overrides.shadow_state(record, "patterns", rule_id, managed)
+        except OSError as exc:
+            warn[rule_id] = [f"the managed rule {managed} cannot be read ({exc.strerror or exc})"]
+            continue
+        if state == "recorded":
+            continue
+        notes = []
+        if state == "changed":
+            notes.append(
+                f"the managed rule changed since its override was recorded in "
+                f"{quality_overrides.OVERRIDES_PATH}; review the local copy, then update the record"
+            )
+        notes.append(quality_overrides.record_hint("patterns", rule_id, sha))
+        warn[rule_id] = notes
+    return warn
+
+
 def _installed_managed_pattern_dir() -> Path:
     config_root = Path(os.environ.get("WV_CONFIG_DIR", Path.home() / ".config" / "weave"))
     return config_root / "quality-patterns" / "managed"
@@ -2212,16 +2249,14 @@ def _finding_label(source: Path, repo: Path) -> str:
     # its target's location rather than the name it was actually scanned
     # under, and could fold a real file and a symlink to it into a
     # collision (or split one file's own identity across two labels).
-    try:
-        return Path(os.path.abspath(str(source))).relative_to(Path(os.path.abspath(str(repo)))).as_posix()
-    except ValueError:
-        # Outside repo (a test fixture, or any --path pointed elsewhere):
-        # the target-relative label alone (e.g. "a.md") isn't a stable
-        # identity -- two distinct files under different external
-        # targets can share it, colliding their finding_key and
-        # adjudication history. Use the lexical absolute source path
-        # instead; _report_scope scopes reports against this same form.
-        return Path(os.path.abspath(str(source))).as_posix()
+    # Outside repo (a test fixture, or any --path pointed elsewhere): the
+    # target-relative label alone (e.g. "a.md") isn't a stable identity --
+    # two distinct files under different external targets can share it,
+    # colliding their finding_key and adjudication history. The helper then
+    # gives the lexical absolute source path; _report_scope scopes reports
+    # against this same form. A repository reached by another spelling of
+    # its directories (macOS /tmp -> /private/tmp) stays relative (wv-e6ca42).
+    return _repo_relative_posix(source, repo)
 
 
 def _attach_pattern_finding_identities(
@@ -2328,7 +2363,15 @@ def _validate_ast_grep_match(match: dict[str, object], rule_path: Path, target: 
     text = match.get("text", "")
     if not isinstance(text, str):
         fail("text must be a string")
+    severity = match.get("severity")
+    if severity not in AST_GREP_SEVERITIES:
+        fail(f"severity must be one of {', '.join(AST_GREP_SEVERITIES)}, got {severity!r}")
 
+
+# The levels ast-grep reports for a rule's declared severity ('hint' when the
+# rule declares none). A finding carries the rule's own level (wv-2450d3); the
+# runner used to label every code-rule finding 'warning'.
+AST_GREP_SEVERITIES = ("hint", "info", "warning", "error")
 
 # Dot-directories that hold code a pattern rule must see. ast-grep skips every
 # hidden directory while walking a target, so each one is passed by name.
@@ -2479,7 +2522,7 @@ def _run_pattern_rule(
                 line=int(start.get("line", 0)) + 1,
                 col=int(start.get("column", 0)),
                 match_text=str(match.get("text", "")),
-                severity="warning",
+                severity=str(match["severity"]),
             )
         )
     # ast-grep scans files in parallel and reports them in completion order,
@@ -3015,12 +3058,10 @@ def _canonicalize_target(repo: Path, raw: str | None) -> tuple[Path, str]:
     points rather than the name the caller actually asked for.
     """
     target = Path(os.path.abspath(raw)) if raw else repo
-    try:
-        canonical = target.relative_to(repo).as_posix()
-    except ValueError:
-        # Outside repo (e.g. a test fixture) -- keep an absolute label rather
-        # than raising; scans/reports against synthetic targets are still valid.
-        canonical = str(target)
+    # Outside repo (e.g. a test fixture) the helper keeps an absolute label
+    # rather than raising; scans/reports against synthetic targets are still
+    # valid. Another spelling of the repository's directories stays relative.
+    canonical = _repo_relative_posix(target, repo)
     return target, canonical
 
 
@@ -3520,7 +3561,7 @@ def cmd_patterns_list(args: argparse.Namespace) -> int:
             f"{', '.join(stale_ids)} — run 'wv init-repo --update' before scanning",
             file=sys.stderr,
         )
-    for rule_id in shadowed_ids:
+    for rule_id, notes in _unrecorded_shadows(repo, shadowed_ids).items():
         # wv-8d16bd (external code review round 3 re-audit): deleting the
         # local copy alone does NOT resync the managed version -- the
         # reconcile that would copy it back into .weave/patterns/managed/
@@ -3535,6 +3576,8 @@ def cmd_patterns_list(args: argparse.Namespace) -> int:
             "version, if this was a completed promotion",
             file=sys.stderr,
         )
+        for note in notes:
+            print(f"  {note}", file=sys.stderr)
 
     if args.json:
         print(json.dumps(rule_states))

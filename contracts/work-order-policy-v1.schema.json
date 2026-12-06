@@ -1,0 +1,289 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "weave.work-order-policy.v1",
+  "$comment": "Schema of the work-order policy contract (wv-56cb66, queue S2b of the work-order proposal wv-c918c4). The invariants are pinned here, not in the contract: a formal blocker, a deferral, a reservation, a declared approval or environment requirement (S3b, wv-df53b7), a claim by another actor, a container role and an untrustworthy shape always decide the same disposition, only a high-confidence code decides one, and no composite score exists. Changing one changes this schema and therefore the policy identity. scripts/weave_work_order.py also refuses a precedence that disagrees with invariant_dispositions or names an advisory code.",
+  "$defs": {
+    "code": {
+      "type": "string",
+      "pattern": "^[a-z][a-z_]*$"
+    },
+    "disposition": {
+      "enum": ["reconcile", "blocked", "deferred", "coordinate", "container", "runnable"]
+    },
+    "catalog_entry": {
+      "type": "object",
+      "required": ["confidence", "source"],
+      "additionalProperties": false,
+      "properties": {
+        "confidence": { "enum": ["high", "medium", "low"] },
+        "source": { "type": "string", "minLength": 1 }
+      }
+    },
+    "field": {
+      "type": "object",
+      "required": ["default", "direction", "field", "rule", "source"],
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "enum": [
+            "explicit_priority",
+            "stream_rank",
+            "prerequisite_rank",
+            "direct_unblocks",
+            "downstream_criticality",
+            "evidence_stage",
+            "session_file_affinity",
+            "created_at",
+            "tie_break"
+          ]
+        },
+        "direction": { "enum": ["asc", "desc"] },
+        "default": { "type": ["integer", "string"] },
+        "source": { "type": "string", "minLength": 1 },
+        "rule": { "type": "string", "minLength": 1 },
+        "ranks": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
+        "bound": { "type": "integer", "minimum": 1 }
+      }
+    }
+  },
+  "type": "object",
+  "required": [
+    "advisory_codes",
+    "classification_codes",
+    "companions",
+    "contract_version",
+    "declared_hints",
+    "decides_with_confidence",
+    "description",
+    "dispositions",
+    "identity",
+    "invariant_dispositions",
+    "item_order",
+    "leverage",
+    "order",
+    "output",
+    "precedence",
+    "repository",
+    "schema",
+    "work_classes"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "weave.work-order-policy.v1" },
+    "contract_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "description": { "type": "string", "minLength": 1 },
+    "dispositions": {
+      "const": ["reconcile", "blocked", "deferred", "coordinate", "container", "runnable"]
+    },
+    "work_classes": {
+      "const": [
+        "decision",
+        "implementation",
+        "verification",
+        "evidence",
+        "publication",
+        "closure",
+        "campaign",
+        "unknown"
+      ]
+    },
+    "declared_hints": {
+      "$comment": "The scheduling hints a node may declare (wv-58e7e6, queue S3a). The four names and the shape of each are pinned here, so a new hint or a changed shape changes the policy identity. work_class names the work_classes list instead of copying it: one taxonomy, not two. Every rule a reader needs is a field, so no reader consults the jq judge: an environment item is the text before the first separator, which must be one of kinds, then a ref matching ref_pattern. A pattern stays in the subset jq (Oniguruma), Python re and the Rust regex crate read alike: anchors, classes, groups, alternation and repetition, with no look-around and no backreference.",
+      "type": "object",
+      "required": ["fields", "rule"],
+      "additionalProperties": false,
+      "properties": {
+        "rule": { "type": "string", "minLength": 1 },
+        "fields": {
+          "type": "object",
+          "required": ["approval", "environment", "work_class", "work_stream"],
+          "additionalProperties": false,
+          "properties": {
+            "work_class": {
+              "type": "object",
+              "required": ["rule", "shape", "storage", "values_from"],
+              "additionalProperties": false,
+              "properties": {
+                "storage": { "const": "metadata.work_class" },
+                "shape": { "const": "enum" },
+                "values_from": { "const": "work_classes" },
+                "rule": { "type": "string", "minLength": 1 }
+              }
+            },
+            "work_stream": {
+              "type": "object",
+              "required": ["pattern", "rule", "shape", "storage"],
+              "additionalProperties": false,
+              "properties": {
+                "storage": { "const": "metadata.work_stream" },
+                "shape": { "const": "name" },
+                "pattern": { "type": "string", "pattern": "^\\^.*\\$$" },
+                "rule": { "type": "string", "minLength": 1 }
+              }
+            },
+            "approval": {
+              "type": "object",
+              "required": ["blocks", "rule", "shape", "storage", "values"],
+              "additionalProperties": false,
+              "properties": {
+                "storage": { "const": "metadata.approval" },
+                "shape": { "const": "enum" },
+                "values": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/code" } },
+                "rule": { "type": "string", "minLength": 1 },
+                "blocks": {
+                  "type": "object",
+                  "required": ["codes", "holders_from", "rule", "source"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "codes": { "const": { "not_holder": "approval_required" } },
+                    "source": { "const": "metadata.approval+repository.approvers" },
+                    "holders_from": { "const": "repository.approvers" },
+                    "rule": { "type": "string", "minLength": 1 }
+                  }
+                }
+              }
+            },
+            "environment": {
+              "type": "object",
+              "required": [
+                "blocks",
+                "kinds",
+                "min_items",
+                "ref_pattern",
+                "rule",
+                "separator",
+                "shape",
+                "storage",
+                "unique_items"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "storage": { "const": "metadata.environment" },
+                "shape": { "const": "requirements" },
+                "kinds": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/code" } },
+                "separator": { "const": ":" },
+                "min_items": { "const": 1 },
+                "unique_items": { "const": true },
+                "ref_pattern": { "type": "string", "pattern": "^\\^.*\\$$" },
+                "rule": { "type": "string", "minLength": 1 },
+                "blocks": {
+                  "type": "object",
+                  "required": ["codes", "observed_from", "rule", "source", "states"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "codes": { "const": { "absent": "environment_unavailable", "unknown": "environment_unknown" } },
+                    "source": { "const": "metadata.environment+observation.environment" },
+                    "observed_from": { "const": "observation.environment" },
+                    "states": { "const": ["available", "absent"] },
+                    "rule": { "type": "string", "minLength": 1 }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "leverage": {
+      "const": ["container", "root", "unblocker", "orphan", "leaf"]
+    },
+    "precedence": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["code", "disposition"],
+        "additionalProperties": false,
+        "properties": {
+          "disposition": { "$ref": "#/$defs/disposition" },
+          "code": { "$ref": "#/$defs/code" },
+          "kind": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "decides_with_confidence": { "const": "high" },
+    "invariant_dispositions": {
+      "const": {
+        "invalid_metadata_shape": "reconcile",
+        "formal_blocker": "blocked",
+        "active_deferral": "deferred",
+        "reserved_slot": "blocked",
+        "kind_not_ready_work": "deferred",
+        "approval_required": "blocked",
+        "environment_unavailable": "blocked",
+        "environment_unknown": "blocked",
+        "claimed_by_other": "coordinate",
+        "container_has_open_children": "container"
+      }
+    },
+    "companions": {
+      "type": "object",
+      "additionalProperties": { "type": "array", "items": { "$ref": "#/$defs/code" } }
+    },
+    "advisory_codes": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/code" }
+    },
+    "classification_codes": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/catalog_entry" }
+    },
+    "order": {
+      "type": "object",
+      "required": ["applies_to", "composite_score", "fields"],
+      "additionalProperties": false,
+      "properties": {
+        "applies_to": { "const": "runnable" },
+        "composite_score": { "const": false },
+        "fields": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/field" } }
+      }
+    },
+    "item_order": {
+      "type": "object",
+      "required": ["rule"],
+      "additionalProperties": false,
+      "properties": { "rule": { "type": "string", "minLength": 1 } }
+    },
+    "output": {
+      "type": "object",
+      "required": ["bounds", "truncation"],
+      "additionalProperties": false,
+      "properties": {
+        "bounds": {
+          "type": "object",
+          "required": ["other", "runnable"],
+          "additionalProperties": false,
+          "properties": {
+            "runnable": { "type": "integer", "minimum": 1 },
+            "other": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "truncation": { "type": "string", "minLength": 1 }
+      }
+    },
+    "identity": {
+      "type": "object",
+      "required": ["graph", "options", "policy", "queue"],
+      "additionalProperties": false,
+      "properties": {
+        "policy": { "type": "string", "minLength": 1 },
+        "graph": { "type": "string", "minLength": 1 },
+        "options": { "type": "string", "minLength": 1 },
+        "queue": { "type": "string", "minLength": 1 }
+      }
+    },
+    "repository": {
+      "type": "object",
+      "required": ["file", "overridable"],
+      "additionalProperties": false,
+      "properties": {
+        "overridable": { "const": ["stream_order", "display_bounds", "approvers"] },
+        "file": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

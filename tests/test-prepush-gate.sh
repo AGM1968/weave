@@ -152,6 +152,10 @@ git -c core.hooksPath=/dev/null commit -q -m "change a"
 check "...its gate row and the light suite's row name the staged tree it judged" \
     "$(git rev-parse 'HEAD^{tree}') $(git rev-parse 'HEAD^{tree}')" \
     "$(jq -r 'select(.phase == "pre-commit") | .tree' "$WV_GATE_LOG" | tail -1) $(jq -r 'select(.suite == "tests/test-light.sh") | .tree' "$WV_SUITE_LOG" | tail -1)"
+# Why each suite was selected (wv-2e152e), the deferred heavy one included.
+check "...and its gate row names the rule that selected each suite" \
+    '{"tests/test-heavy.sh":[{"rule":"row","match":"src/a.sh"}],"tests/test-light.sh":[{"rule":"row","match":"src/a.sh"}]}' \
+    "$(jq -c 'select(.phase == "pre-commit") | .reasons | map_values(map(del(.maps)))' "$WV_GATE_LOG" | tail -1)"
 
 echo "pre-push: the heavy tier gates the tip"
 reset_runs; WV_GATE_BASE=0123456789abcdef0123456789abcdef01234567 prepush
@@ -171,6 +175,9 @@ check "...and its gate record carries when the gate started, consistent with its
 check "...and its gate row and the heavy suite's row name the pushed tip's tree (wv-abc855)" \
     "$(git rev-parse 'HEAD^{tree}') $(git rev-parse 'HEAD^{tree}')" \
     "$(tail -1 "$WV_GATE_LOG" | jq -r '.tree') $(jq -r 'select(.suite == "tests/test-heavy.sh") | .tree' "$WV_SUITE_LOG" | tail -1)"
+check "...and its gate row names the rule each pushed commit's route gave the heavy suite (wv-2e152e)" \
+    '{"tests/test-heavy.sh":[{"rule":"row","match":"src/a.sh"}]}' \
+    "$(tail -1 "$WV_GATE_LOG" | jq -c '.reasons | map_values(map(del(.maps)))')"
 hasnt "...the light suite is not re-run at push" "$(runs light)" "1"
 reset_runs; prepush
 check "a retried push of the same content passes" "0" "$RC"
@@ -450,7 +457,7 @@ chmod +x "$T/gitfail/git"
 failing() { printf '%s' "$1" > "$T/gitfail/when"; }
 printf '#!/bin/sh\necho f2\n' > src/a.sh; commit_nohook "a owes heavy"
 touch "$MARK/heavy-fail"
-failing "log --format= --name-only --no-renames"; reset_runs; PATH="$T/gitfail:$PATH" prepush
+failing "log -z --format= --name-only --no-renames"; reset_runs; PATH="$T/gitfail:$PATH" prepush
 check "a failing pushed-file history listing refuses the push" "1" "$RC"
 has "...as unreadable pushed files" "$OUT" "could not list the files"
 check "...before running an owed suite" "0" "$(runs heavy)"
@@ -458,6 +465,12 @@ failing "rev-list --no-walk=unsorted"; reset_runs; PATH="$T/gitfail:$PATH" prepu
 check "a failing commit listing for the heavy maps refuses the push" "1" "$RC"
 has "...as unreadable maps" "$OUT" "could not read the test maps of the commits"
 hasnt "...not as no heavy suite selected" "$OUT" "no heavy-tier suite selected"
+# The listing is piped through wv_nul_to_lines (wv-b2293f): pipefail must keep
+# a failed git diff-tree a failure, not an empty commit owing nothing.
+failing "diff-tree -z --root"; reset_runs; PATH="$T/gitfail:$PATH" prepush
+check "a failing per-commit file listing refuses the push" "1" "$RC"
+has "...as suites it could not resolve" "$OUT" "could not resolve the suites for refs/heads/main"
+check "...before running an owed suite" "0" "$(runs heavy)"
 failing ""; reset_runs; PATH="$T/gitfail:$PATH" prepush
 check "(control) without the failure the owed suite runs and its failure refuses" "1" "$(runs heavy)"
 rm -f "$MARK/heavy-fail"
@@ -478,6 +491,19 @@ touch "$MARK/heavy-fail"; reset_runs; prepush
 check "(control) pre-push owes the same suite and refuses its failure" "1" "$RC"
 rm -f "$MARK/heavy-fail"; reset_runs; prepush
 published; r2_map; r2_commit "f3 map restored"; published
+
+echo "pre-push: paths git quotes or that hold a comma (wv-b2293f)"
+# Line mode quoted "src/dir/caf\303\251, x.sh" and a comma-joined --files= split
+# it; either way the path missed its src/dir/ route and the heavy suite it owes.
+awk '{ print } /^\[map\]$/ { print "src/dir/ = tests/test-heavy.sh" }' .weave/test-map.conf > "$T/map.dir"
+cp "$T/map.dir" .weave/test-map.conf; r2_commit "dir route"; published
+mkdir -p src/dir; printf '#!/bin/sh\n' > "src/dir/café, x.sh"; commit_nohook "non-ASCII comma path"
+check "bootstrap reports the heavy suite a non-ASCII path owes as pending" "pending tests/test-heavy.sh" \
+    "$(wv bootstrap --json 2>/dev/null | jq -r '.readiness.heavy_tier | "\(.state) \([.suites[].suite] | join(","))"')"
+reset_runs; prepush
+check "a pushed non-ASCII path holding a comma owes its route's heavy suite" "1" "$(runs heavy)"
+check "...and the push passes" "0" "$RC"
+published; r2_map; r2_commit "dir route removed"; published
 
 echo "isolation"
 check "ledger rows landed in the fixture's database" "yes" \

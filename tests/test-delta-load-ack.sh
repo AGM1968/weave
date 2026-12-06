@@ -22,7 +22,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WV="$REPO_ROOT/scripts/wv"
 ACK="$REPO_ROOT/scripts/lib/wv-load-ack.py"
 
-T=$(mktemp -d)
+T=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$T"' EXIT
 export WV_CONFIG_DIR="$T/cfg"
 export WV_AGENT_ID="ack-test"

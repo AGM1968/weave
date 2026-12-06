@@ -72,7 +72,7 @@ wv_push_inflight_file() {
 # WV_PUSH_RECORD_KEEP lines (default 50), so a push of another branch does not
 # erase this branch's record. Never fails the push.
 wv_push_inflight_record() {
-    local root=$1 file keep=${WV_PUSH_RECORD_KEEP:-50}
+    local root="$1" file keep="${WV_PUSH_RECORD_KEEP:-50}"
     shift
     [ "$#" -gt 0 ] || return 0
     [[ "$keep" =~ ^[1-9][0-9]*$ ]] || keep=50
@@ -96,15 +96,17 @@ wv_push_inflight_record() {
 # commits instead of amending until the next push, which costs a commit and
 # never a rewrite.
 wv_push_publishing() {
-    local root=$1 commit=$2 file stamp pushed upstream line
+    local root="$1" commit="$2" file stamp upstream line
+    local -a pushed=()
     file=$(wv_push_inflight_file "$root") || return 1
     [ -f "$file" ] || return 1
     upstream=$(git -C "$root" rev-parse -q --verify '@{u}' 2>/dev/null) || upstream=""
     local p
     while IFS= read -r line; do
-        read -r stamp pushed <<< "$line"
+        read -ra pushed <<< "$line"
+        stamp=${pushed[0]:-}
         [[ "$stamp" =~ ^[0-9]+$ ]] || continue
-        for p in $pushed; do
+        for p in ${pushed[@]+"${pushed[@]:1}"}; do
             [ "$commit" = "$p" ] || git -C "$root" merge-base --is-ancestor "$commit" "$p" 2>/dev/null || continue
             [ -n "$upstream" ] && git -C "$root" merge-base --is-ancestor "$p" "$upstream" 2>/dev/null && continue
             return 0
@@ -121,18 +123,20 @@ wv_push_publishing() {
 # also leaves a record, so this is a doubt to report, never a reason to count
 # the commits as pushed. Local only: no fetch, no network.
 wv_push_recorded_ahead() {
-    local root=$1 file upstream stamp pushed line p mb n best=0
+    local root="$1" file upstream stamp line p mb n best=0
+    local -a pushed=()
     file=$(wv_push_inflight_file "$root") || { echo 0; return 0; }
     [ -f "$file" ] || { echo 0; return 0; }
     upstream=$(git -C "$root" rev-parse -q --verify '@{u}' 2>/dev/null) || { echo 0; return 0; }
     while IFS= read -r line; do
-        read -r stamp pushed <<< "$line"
+        read -ra pushed <<< "$line"
+        stamp=${pushed[0]:-}
         [[ "$stamp" =~ ^[0-9]+$ ]] || continue
-        for p in $pushed; do
+        for p in ${pushed[@]+"${pushed[@]:1}"}; do
             git -C "$root" merge-base --is-ancestor "$p" "$upstream" 2>/dev/null && continue
             mb=$(git -C "$root" merge-base HEAD "$p" 2>/dev/null) || continue
             n=$(git -C "$root" rev-list --count "$upstream..$mb" 2>/dev/null) || continue
-            [ "$n" -gt "$best" ] && best=$n
+            [ "$n" -gt "$best" ] && best="$n"
         done
     done < "$file"
     echo "$best"
@@ -145,7 +149,7 @@ wv_push_recorded_ahead() {
 # apply; they each carried a copy, and only one of the copies listed renames
 # correctly (wv-b60cd5).
 wv_checkpoint_amendable() {
-    local root=$1 branch head ref msg nw
+    local root="$1" branch head ref msg nw
     branch=$(git -C "$root" branch --show-current 2>/dev/null) || branch=""
     [ -n "$branch" ] || branch=main
     head=$(git -C "$root" rev-parse HEAD 2>/dev/null) || return 1
@@ -192,7 +196,7 @@ wv_checkpoint_ci_marker() {
     # --no-renames: a source file moved into .weave/ listed only its new path,
     # so the range read as .weave/-only and CI was skipped (wv-581bb0).
     log_output=$(git -C "$git_root" log --format= --name-only --no-renames "$upstream..HEAD" 2>/dev/null)
-    log_rc=$?
+    log_rc="$?"
     if [ "$log_rc" -ne 0 ]; then
         # git log itself failed (bad range, corrupt repo, ...) — can't prove
         # .weave/-only, fail toward running CI.
@@ -344,6 +348,16 @@ wv_unstaged_non_graph_state() {
     wv_non_graph_state_paths <<< "$changed"
 }
 
+# _wv_autocommit_held <file> -- true when the hold file <file> holds Weave's own
+# commits: it exists and is not a pin whose holder has exited (wv-91a7d9).
+_wv_autocommit_held() { # predicate
+    [ -e "$1" ] || return 1
+    declare -F wv_autocommit_hold_state >/dev/null || return 0
+    local state
+    state=$(wv_autocommit_hold_state "$1") || return 0
+    [ "${state%%$'\n'*}" != stale ]
+}
+
 # wv_auto_commit_enabled [<git-root>] -- false when Weave must make no commit
 # on its own: auto_checkpoint, wv sync's final sync-state commit, and the
 # session-end and pre-compact checkpoints. Only auto_checkpoint read
@@ -364,21 +378,24 @@ wv_unstaged_non_graph_state() {
 # session waiting on a peer in another worktree can state its hold there. It
 # is the same file as the main worktree's own hold, so a hold made in the main
 # worktree covers the linked ones too.
+#   Either hold file may be a pin (wv hold pin, wv-91a7d9): it holds while the
+# pinned run's process lives, and only a pin whose holder has exited stops
+# holding. Without the library that judges pins, any file holds.
 wv_auto_commit_enabled() { # predicate
     [ "${WV_AUTO_CHECKPOINT:-1}" != "0" ] || return 1
     local hold root="${1:-.}" common
-    hold=$(git -C "$root" rev-parse --git-path weave-autocommit-hold 2>/dev/null) || return 0
-    case "$hold" in /*) ;; *) hold="$root/$hold" ;; esac
-    [ ! -e "$hold" ] || return 1
-    common=$(git -C "$root" rev-parse --git-common-dir 2>/dev/null) || common=""
-    if [ -n "$common" ]; then
-        case "$common" in /*) ;; *) common="$root/$common" ;; esac
-        [ ! -e "$common/weave-autocommit-hold" ] || return 1
-    fi
     if ! declare -F wv_gate_hold_status >/dev/null; then
         # shellcheck source=/dev/null
         [ -r "$(dirname "${BASH_SOURCE[0]}")/wv-gate-hold.sh" ] \
             && . "$(dirname "${BASH_SOURCE[0]}")/wv-gate-hold.sh" 2>/dev/null
+    fi
+    hold=$(git -C "$root" rev-parse --git-path weave-autocommit-hold 2>/dev/null) || return 0
+    case "$hold" in /*) ;; *) hold="$root/$hold" ;; esac
+    ! _wv_autocommit_held "$hold" || return 1
+    common=$(git -C "$root" rev-parse --git-common-dir 2>/dev/null) || common=""
+    if [ -n "$common" ]; then
+        case "$common" in /*) ;; *) common="$root/$common" ;; esac
+        ! _wv_autocommit_held "$common/weave-autocommit-hold" || return 1
     fi
     if declare -F wv_gate_hold_status >/dev/null \
         && [ -n "$(cd "$root" 2>/dev/null && wv_gate_hold_status)" ]; then
@@ -436,6 +453,22 @@ wv_non_graph_state_paths() {
     done
 }
 
+# wv_nul_to_lines — NUL-separated paths on stdin (git -z) to one path per line,
+# for the line-based filters above. Without -z git prints a path with a
+# non-ASCII or special byte quoted ("scripts/caf\303\251.sh"), a name the test
+# map routes elsewhere (wv-b2293f). Returns 1 and prints nothing when a path
+# holds a newline: a line list cannot carry it, and splitting it would route
+# names that do not exist.
+wv_nul_to_lines() {
+    local p
+    local -a out=()
+    while IFS= read -r -d '' p; do
+        case "$p" in *$'\n'*) return 1 ;; esac
+        [ -z "$p" ] || out+=("$p")
+    done
+    [ "${#out[@]}" -eq 0 ] || printf '%s\n' "${out[@]}"
+}
+
 # wv_path_absent <path> — the path is observably absent: nothing is at it, and
 # its nearest existing ancestor is a directory this process can search. An
 # unsearchable ancestor hides whether the path exists, and a test of it fails
@@ -491,7 +524,7 @@ wv_policy_value() {
 #   3  named without a reason, which records no choice
 wv_memory_outside_graph() {
     local text rc=0 names reason
-    text=$(wv_config_read "$1/policy.conf") || rc=$?
+    text=$(wv_config_read "$1/policy.conf") || rc="$?"
     [ "$rc" -eq 2 ] && return 1
     [ "$rc" -eq 0 ] || return 2
     names=$(wv_policy_value "$text" memory outside_graph)

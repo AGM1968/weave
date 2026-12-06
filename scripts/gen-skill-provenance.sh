@@ -58,7 +58,7 @@ if ! git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
     exit 1
 fi
 
-tmp=$(mktemp)
+tmp=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -f "$tmp"' EXIT
 # Every blob ever committed at .claude/skills/<name>/SKILL.md on HEAD's history:
 # --raw lists "<old> <new> <status> <path>" per change; the new blob id is the

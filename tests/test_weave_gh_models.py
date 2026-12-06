@@ -78,9 +78,17 @@ class TestWeaveNodePriority:
         node = WeaveNode(id="n1", text="t", status="todo", metadata={"priority": 1})
         assert node.priority == 1
 
-    def test_string_priority_coerced(self) -> None:
-        node = WeaveNode(id="n1", text="t", status="todo", metadata={"priority": "3"})
-        assert node.priority == 3
+    @pytest.mark.parametrize("value,expected", [(0, 0), (4, 4), ("P0", 0), ("P3", 3), (None, 2)])
+    def test_accepted_forms(self, value: object, expected: int) -> None:
+        node = WeaveNode(id="n1", text="t", status="todo", metadata={"priority": value})
+        assert node.priority == expected
+
+    # wv-edfa89: a malformed priority used to read as a silent 2.
+    @pytest.mark.parametrize("bad", ["3", "p1", "P5", "high", 5, -1, True, 1.5, [1], {}])
+    def test_malformed_priority_raises(self, bad: object) -> None:
+        node = WeaveNode(id="n1", text="t", status="todo", metadata={"priority": bad})
+        with pytest.raises(ValueError, match="priority is"):
+            _ = node.priority
 
 
 class TestWeaveNodeType:

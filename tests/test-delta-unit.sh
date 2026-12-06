@@ -672,6 +672,22 @@ grep -q '"created_at":777' <<< "$ca_new_data" \
     || fail "compact_batch created_at" "new_data=$ca_new_data"
 wv_delta_reset "$DB"
 
+# A node changed only by UPDATEs between syncs (here text, then metadata) nets
+# to one UPDATE whose old_data is the pre-batch row, so it publishes as a
+# node_patch whose expected values are what the batch started from (wv-f47aba).
+# Netted to INSERT, two edits went out as node_create: a receiver refused it as
+# a precondition conflict and the losing clone was never told.
+sqlite3 "$DB" "INSERT INTO nodes(id,text,metadata,created_at,updated_at) VALUES('wv-uu','start','{}',5,5);"
+wv_delta_reset "$DB"
+sqlite3 "$DB" "UPDATE nodes SET text='edited' WHERE id='wv-uu';
+UPDATE nodes SET metadata='{\"note\":\"x\"}' WHERE id='wv-uu';"
+wv_delta_compact_batch "$DB" >/dev/null
+uu=$(sqlite3 "$DB" "SELECT operation || '|' || json_extract(old_data,'\$.text') || '|' || json_extract(old_data,'\$.metadata') || '|' || json_extract(new_data,'\$.text') || '|' || json_extract(new_data,'\$.metadata') FROM _warp_changes WHERE row_id='wv-uu';")
+[ "$uu" = 'UPDATE|start|{}|edited|{"note":"x"}' ] \
+    && ok "wv_delta_compact_batch nets an UPDATE-only chain to one UPDATE from the pre-batch row (wv-f47aba)" \
+    || fail "compact_batch update-only chain" "got '$uu'"
+wv_delta_reset "$DB"
+
 # create -> delete within one batch nets to NOTHING: a fresh clone that never
 # saw the intermediate create must not receive a delete for a row it was
 # never told exists.
@@ -818,7 +834,7 @@ sqlite3 "$DB" "INSERT INTO nodes(id,text,status,created_at,updated_at) VALUES('w
 wv_delta_reset "$DB"
 sqlite3 "$DB" "UPDATE nodes SET status='active' WHERE id='wv-race';
 UPDATE nodes SET text='B2' WHERE id='wv-race';"
-BG_OUT=$(mktemp)
+BG_OUT=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 ( sqlite3 -cmd ".timeout 20000" "$DB" <<'SQL' > "$BG_OUT" 2>&1
 BEGIN IMMEDIATE;
 CREATE TEMP TABLE _warp_watermark AS SELECT COALESCE(MAX(id),0) AS max_id FROM _warp_changes;

@@ -1,0 +1,87 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "children-done-parent-open",
+  "shape": "implemented-children-open-parent",
+  "summary": "An open epic whose children are all done: a closure candidate, never an automatic closure.",
+  "provenance": {
+    "observed": "2026-09-10",
+    "nodes": [
+      "wv-c918c4"
+    ],
+    "note": "implemented work waiting only for closure"
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-26",
+    "basis": "judge panel 180935b26 (docs/findings/judge-queue-labels-s0-2026-11-26) and owner rulings on Q5, Q8"
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-09001",
+        "text": "epic: lineage publication",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "epic",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-09002",
+        "text": "task: publish lineage",
+        "status": "done",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-09003",
+        "text": "task: verify lineage",
+        "status": "done",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      }
+    ],
+    "edges": [
+      {
+        "source": "wv-09002",
+        "target": "wv-09001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-09003",
+        "target": "wv-09001",
+        "type": "implements"
+      }
+    ]
+  },
+  "expected": {
+    "wv-09001": {
+      "disposition": "runnable",
+      "work_class": "closure",
+      "leverage": "leaf",
+      "reasons": [
+        "all_children_done_parent_open"
+      ]
+    }
+  }
+}

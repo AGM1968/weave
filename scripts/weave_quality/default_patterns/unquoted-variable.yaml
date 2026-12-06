@@ -3,8 +3,16 @@ language: bash
 violation_type: code:unquoted-expansion
 message: "Unquoted variable expansion (SC2086) causes word-splitting and glob expansion. Quote with double quotes."
 severity: warning
+# Skipped because they cannot split or glob (wv-27000d): an assignment's right
+# side (rc=$?), a heredoc body, anything inside $(( )), and the special
+# parameters $? $! $$ $# $- whose values never hold whitespace or glob
+# characters. An expansion inside $( ) in any of these still matches.
 rule:
   kind: simple_expansion
   not:
-    inside:
-      kind: string
+    any:
+      - inside: { kind: string }
+      - inside: { kind: variable_assignment }
+      - inside: { kind: heredoc_body }
+      - inside: { kind: arithmetic_expansion, stopBy: end }
+      - regex: '^\$[?!$#-]$'

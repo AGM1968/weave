@@ -67,6 +67,7 @@ from weave_quality.db import (
     pattern_rule_runs,
     query_pattern_findings,
 )
+from weave_quality.external_tools import ast_grep_bin
 from weave_quality.hotspots import compute_hotspots
 from weave_quality.models import FileEntry, FunctionCC, GitStats, PatternFinding
 from weave_quality.prose_rules import PatternRuleExecutionError
@@ -476,7 +477,14 @@ class TestCmdPatternsScan:
         (target / "x.py").write_text("pass\n", encoding="utf-8")
         rule = tmp_path / "r.yaml"
         rule.write_text("id: r\nlanguage: python\n", encoding="utf-8")
-        matches = [{"file": str(target / "x.py"), "range": {"start": dict[str, int]()}, "text": "m"}]
+        matches = [
+            {
+                "file": str(target / "x.py"),
+                "range": {"start": dict[str, int]()},
+                "text": "m",
+                "severity": "warning",
+            }
+        ]
         args = argparse.Namespace(hot_zone=str(tmp_path), path=str(target), json=True)
 
         with (
@@ -2620,7 +2628,12 @@ class TestRunPatternRuleAstGrepContainment:
         (sibling / "x.py").write_text("pass\n", encoding="utf-8")
         escaped = str(target / ".." / "sibling" / "x.py")
         matches = [
-            {"file": escaped, "range": {"start": {"line": 0, "column": 0}}, "text": "m"}
+            {
+                "file": escaped,
+                "range": {"start": {"line": 0, "column": 0}},
+                "text": "m",
+                "severity": "warning",
+            }
         ]
         with (
             patch("weave_quality.__main__.ast_grep_bin", return_value="/usr/bin/ast-grep"),
@@ -2651,6 +2664,7 @@ class TestRunPatternRuleAstGrepContainment:
                 "file": str(other_file),
                 "range": {"start": {"line": 0, "column": 0}},
                 "text": "m",
+                "severity": "warning",
             }
         ]
         with (
@@ -2670,7 +2684,7 @@ class TestRunPatternRuleAstGrepContainment:
         real = target / "sub" / "x.py"
         real.write_text("pass\n", encoding="utf-8")
         matches = [
-            {"file": str(real), "range": {"start": {"line": 0, "column": 0}}, "text": "m"}
+            {"file": str(real), "range": {"start": {"line": 0, "column": 0}}, "text": "m", "severity": "warning"}
         ]
         with (
             patch("weave_quality.__main__.ast_grep_bin", return_value="/usr/bin/ast-grep"),
@@ -2685,7 +2699,7 @@ class TestRunPatternRuleAstGrepContainment:
         target = tmp_path / "x.py"
         target.write_text("pass\n", encoding="utf-8")
         matches = [
-            {"file": str(target), "range": {"start": {"line": 0, "column": 0}}, "text": "m"}
+            {"file": str(target), "range": {"start": {"line": 0, "column": 0}}, "text": "m", "severity": "warning"}
         ]
         with (
             patch("weave_quality.__main__.ast_grep_bin", return_value="/usr/bin/ast-grep"),
@@ -2703,7 +2717,9 @@ class TestRunPatternRuleAstGrepContainment:
         target.mkdir()
         real = target / "x.py"
         real.write_text("pass\n", encoding="utf-8")
-        matches = [{"file": str(real), "range": {"start": dict[str, int]()}, "text": "m"}]
+        matches = [
+            {"file": str(real), "range": {"start": dict[str, int]()}, "text": "m", "severity": "warning"}
+        ]
         with (
             patch("weave_quality.__main__.ast_grep_bin", return_value="/usr/bin/ast-grep"),
             patch("subprocess.run", return_value=self._mock_completed(matches)),
@@ -2712,6 +2728,43 @@ class TestRunPatternRuleAstGrepContainment:
                 "r", tmp_path / "r.yaml", target, scan_id=1, repo=tmp_path, language="python"
             )
         assert [(f.line, f.col) for f in findings] == [(1, 0)]
+
+    @pytest.mark.parametrize("level", ["hint", "info", "warning", "error"])
+    def test_finding_carries_the_reported_severity(self, tmp_path: Path, level: str) -> None:
+        """wv-2450d3: every code-rule finding was labelled 'warning' whatever
+        the rule declared; it now carries the level ast-grep reports."""
+        target = tmp_path / "docs"
+        target.mkdir()
+        real = target / "x.py"
+        real.write_text("pass\n", encoding="utf-8")
+        matches = [
+            {"file": str(real), "range": {"start": dict[str, int]()}, "text": "m", "severity": level}
+        ]
+        with (
+            patch("weave_quality.__main__.ast_grep_bin", return_value="/usr/bin/ast-grep"),
+            patch("subprocess.run", return_value=self._mock_completed(matches)),
+        ):
+            findings = _run_pattern_rule(
+                "r", tmp_path / "r.yaml", target, scan_id=1, repo=tmp_path, language="python"
+            )
+        assert [f.severity for f in findings] == [level]
+
+    def test_an_info_bash_rule_is_reported_as_info_by_real_ast_grep(self, tmp_path: Path) -> None:
+        """wv-2450d3 end to end: a bash rule declaring severity: info (the
+        shape of wall-clock-duration) yields an info finding, not a warning."""
+        if not ast_grep_bin():
+            pytest.skip("ast-grep is not installed")
+        rule = tmp_path / "r.yaml"
+        rule.write_text(
+            "id: r\nlanguage: bash\nseverity: info\nmessage: m\n"
+            "rule:\n  kind: command\n  has: {kind: command_name, regex: '^date$'}\n",
+            encoding="utf-8",
+        )
+        target = tmp_path / "src"
+        target.mkdir()
+        (target / "t.sh").write_text("start=$(date +%s%N)\n", encoding="utf-8")
+        findings = _run_pattern_rule("r", rule, target, scan_id=1, repo=tmp_path, language="bash")
+        assert [(f.path, f.severity) for f in findings] == [("t.sh", "info")]
 
     @pytest.mark.parametrize(
         "bad_match",
@@ -2749,6 +2802,13 @@ class TestRunPatternRuleAstGrepContainment:
             ),
             pytest.param(
                 {"file": "x.py", "range": {"start": {}}, "text": 5}, id="text_not_a_string"
+            ),
+            pytest.param(
+                {"file": "x.py", "range": {"start": {}}, "text": "m"}, id="severity_missing"
+            ),
+            pytest.param(
+                {"file": "x.py", "range": {"start": {}}, "text": "m", "severity": "fatal"},
+                id="severity_not_an_ast_grep_level",
             ),
         ],
     )

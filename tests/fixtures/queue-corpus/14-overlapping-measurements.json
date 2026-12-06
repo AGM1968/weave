@@ -1,0 +1,210 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "overlapping-measurements",
+  "shape": "overlapping-measurement-nodes",
+  "summary": "Five measurement nodes on one theme with no edge among them; one is formally blocked by a toolkit node. Overlap is an advisory diagnostic only.",
+  "provenance": {
+    "observed": "2026-11-26",
+    "nodes": [
+      "wv-89395a",
+      "wv-3a61f2",
+      "wv-277950",
+      "wv-b89d02",
+      "wv-fa1024"
+    ],
+    "note": "drift case; owner 2026-11-26"
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-26",
+    "basis": "judge panel 180935b26 (docs/findings/judge-queue-labels-s0-2026-11-26) and owner rulings on Q5, Q8; overlap moved to a provider observation with labels unchanged (owner ruling 2026-11-27, wv-202a30); re-reviewed by the owner 2026-11-27"
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    },
+    "overlap_pairs": {
+      "provider": "owner-theme-pass",
+      "pairs": [
+        [
+          "wv-0e002",
+          "wv-0e003"
+        ],
+        [
+          "wv-0e002",
+          "wv-0e004"
+        ],
+        [
+          "wv-0e002",
+          "wv-0e005"
+        ],
+        [
+          "wv-0e002",
+          "wv-0e006"
+        ],
+        [
+          "wv-0e003",
+          "wv-0e004"
+        ],
+        [
+          "wv-0e003",
+          "wv-0e005"
+        ],
+        [
+          "wv-0e003",
+          "wv-0e006"
+        ],
+        [
+          "wv-0e004",
+          "wv-0e005"
+        ],
+        [
+          "wv-0e004",
+          "wv-0e006"
+        ],
+        [
+          "wv-0e005",
+          "wv-0e006"
+        ]
+      ]
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-0e001",
+        "text": "task: shared analysis toolkit",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-0e002",
+        "text": "task: measure the gate selection miss rate",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-0e003",
+        "text": "study: does the gate catch the defects we find",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-0e004",
+        "text": "task: ledger of every enforced gate fence",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-0e005",
+        "text": "spec: trace every tool call outcome end to end",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "plan",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-0e006",
+        "text": "design: steering loop for tool call outcomes",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      }
+    ],
+    "edges": [
+      {
+        "source": "wv-0e001",
+        "target": "wv-0e002",
+        "type": "blocks"
+      }
+    ]
+  },
+  "expected": {
+    "wv-0e001": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "unblocker",
+      "reasons": [
+        "directly_unblocks"
+      ]
+    },
+    "wv-0e002": {
+      "disposition": "blocked",
+      "work_class": "unknown",
+      "leverage": "leaf",
+      "reasons": [
+        "formal_blocker"
+      ],
+      "caveats": [
+        "overlap_candidate"
+      ]
+    },
+    "wv-0e003": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "caveats": [
+        "overlap_candidate"
+      ]
+    },
+    "wv-0e004": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "caveats": [
+        "overlap_candidate"
+      ]
+    },
+    "wv-0e005": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "caveats": [
+        "overlap_candidate"
+      ]
+    },
+    "wv-0e006": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "caveats": [
+        "overlap_candidate"
+      ]
+    }
+  }
+}

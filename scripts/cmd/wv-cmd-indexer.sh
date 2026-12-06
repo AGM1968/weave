@@ -56,7 +56,7 @@ cmd_index() {
         shift
     done
 
-    db_ensure
+    wv_require_graph || return 1
 
     local py_args=()
     [ -n "$path" ] && py_args+=("$path")

@@ -1,0 +1,189 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "superseded-open",
+  "shape": "superseded-open",
+  "summary": "An open, formally blocked task is the source of a supersedes edge to a newer copy already done; it still implements an epic and resolves an open finding. A done old node superseded by an open new one is the control.",
+  "provenance": {
+    "observed": "2026-11-27",
+    "nodes": [
+      "wv-360df9",
+      "wv-61d5eb",
+      "wv-48ef44",
+      "wv-694f1b"
+    ],
+    "note": "wv-360df9 (blocked, created 15:15:19) supersedes wv-61d5eb (done, same text, created 15:15:37); the contract's target_newer_or_declared holds, so the open node is the replaced one. It is the only open supersedes source in the live graph (2026-11-27)."
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-27",
+    "basis": "judge panel (docs/findings/judge-queue-labels-s1c-2026-11-27: caveat, Codex 0.98, jev inconclusive) and owner rulings 2026-11-27 (wv-202a30); superseded_open is a caveat, the disposition follows the other rules"
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-15001",
+        "text": "epic: replace the runtime",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "epic",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-15002",
+        "text": "task: implement snapshot acceptance",
+        "status": "blocked",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        },
+        "created_at": "2026-07-14T15:15:19Z"
+      },
+      {
+        "id": "wv-15003",
+        "text": "task: implement snapshot acceptance",
+        "status": "done",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        },
+        "created_at": "2026-07-14T15:15:37Z"
+      },
+      {
+        "id": "wv-15004",
+        "text": "finding: snapshot version is not monotonic",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "finding",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-15005",
+        "text": "epic: tools that report success they did not earn",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "epic",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-15006",
+        "text": "task: the old export format",
+        "status": "done",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        },
+        "created_at": "2026-07-01T00:00:00Z"
+      },
+      {
+        "id": "wv-15007",
+        "text": "task: the new export format",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        },
+        "created_at": "2026-07-02T00:00:00Z"
+      }
+    ],
+    "edges": [
+      {
+        "source": "wv-15002",
+        "target": "wv-15003",
+        "type": "supersedes"
+      },
+      {
+        "source": "wv-15002",
+        "target": "wv-15001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-15005",
+        "target": "wv-15002",
+        "type": "blocks"
+      },
+      {
+        "source": "wv-15002",
+        "target": "wv-15004",
+        "type": "resolves"
+      },
+      {
+        "source": "wv-15006",
+        "target": "wv-15007",
+        "type": "supersedes"
+      }
+    ]
+  },
+  "expected": {
+    "wv-15001": {
+      "disposition": "container",
+      "work_class": "unknown",
+      "leverage": "container",
+      "reasons": [
+        "container_has_open_children"
+      ]
+    },
+    "wv-15002": {
+      "disposition": "blocked",
+      "work_class": "unknown",
+      "leverage": "leaf",
+      "reasons": [
+        "formal_blocker"
+      ],
+      "caveats": [
+        "superseded_open"
+      ]
+    },
+    "wv-15004": {
+      "disposition": "deferred",
+      "work_class": "unknown",
+      "leverage": "leaf",
+      "reasons": [
+        "kind_not_ready_work"
+      ]
+    },
+    "wv-15005": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "unblocker",
+      "reasons": [
+        "directly_unblocks"
+      ]
+    },
+    "wv-15007": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "leaf"
+    }
+  }
+}

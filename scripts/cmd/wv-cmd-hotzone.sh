@@ -29,9 +29,12 @@ _hz_gc() {
     fi
     now=$(date +%s)
     canon_hot=$(canonicalize_runtime_path "$hot_zone")
+    # Every directory of the family is judged, a database or not: placement
+    # stamps the owner record before any database exists, so a zone can hold
+    # only .repo_root, and skipping it made gc report nothing over orphans
+    # (wv-42cc31). One with neither is unknown, counted as kept.
     for d in "$hz_parent"/*/; do
         d="${d%/}"
-        [ -f "$d/brain.db" ] || continue
         [ "$(canonicalize_runtime_path "$d")" != "$canon_hot" ] || continue
         v=$(_hz_gc_verdict "$d" "$now")
         case "${v%%$'\t'*}" in
@@ -68,6 +71,25 @@ _hz_mtime() {
     wv_stat mtime "$1" || echo 0
 }
 
+# _hz_zone_mtime <zone> -- when the zone was last written, in epoch seconds:
+# its database's mtime, or for a zone without one the newest file in it (the
+# quarantine record excluded, since gc writes it) and else the directory's.
+_hz_zone_mtime() {
+    local f m newest=0
+    if [ -f "$1/brain.db" ]; then
+        _hz_mtime "$1/brain.db"
+        return 0
+    fi
+    for f in "$1"/* "$1"/.[!.]*; do
+        [ -f "$f" ] || continue
+        [ "${f##*/}" != .quarantined ] || continue
+        m=$(_hz_mtime "$f")
+        [ "$m" -le "$newest" ] || newest="$m"
+    done
+    [ "$newest" -gt 0 ] || newest=$(_hz_mtime "$1")
+    printf '%s\n' "$newest"
+}
+
 # _hz_gc_verdict <zone> <now> -- print kept<TAB>why (owner unknown), young
 # (written in the last hour), eligible (owner known gone), or live.
 _hz_gc_verdict() {
@@ -78,7 +100,7 @@ _hz_gc_verdict() {
         printf 'kept\t%s\n' "$why"
     elif [ "$state" != gone ]; then
         echo live
-    elif [ $(( $2 - $(_hz_mtime "$1/brain.db") )) -lt 3600 ]; then
+    elif [ $(( $2 - $(_hz_zone_mtime "$1") )) -lt 3600 ]; then
         echo young
     else
         echo eligible
@@ -123,7 +145,7 @@ _hz_purge() {
 _hz_purge_one() {
     local state
     state=$(hot_zone_owner_state "$1"); state="${state%%$'\t'*}"
-    if [ "$state" != gone ] || [ "$(_hz_mtime "$1/brain.db")" -gt "$2" ]; then
+    if [ "$state" != gone ] || [ "$(_hz_zone_mtime "$1")" -gt "$2" ]; then
         echo "  quarantine kept: $1 (owner $state, or written since quarantine)"
     elif [ "$4" = true ]; then
         echo "  would purge: $1 (quarantined ${3}+ days, owner still gone)"
@@ -194,13 +216,20 @@ cmd_hotzone() {
                 return 0
             fi
             local d json_rows="" row_count=0
+            # Every directory of the family is listed, a database or not
+            # (wv-42cc31). One without a database is never opened: sqlite3
+            # would create brain.db, and "no database" is told apart from an
+            # unreadable count.
             for d in "$hz_parent"/*/; do
-                [ -f "${d}brain.db" ] || continue
                 row_count=$((row_count + 1))
                 local owner=""
                 owner=$(cat "${d}.repo_root" 2>/dev/null || echo "")
-                local nodes=0
-                nodes=$(sqlite3 "${d}brain.db" "SELECT COUNT(*) FROM nodes;" 2>/dev/null || echo "?")
+                local nodes=0 has_db=true
+                if [ -f "${d}brain.db" ]; then
+                    nodes=$(sqlite3 "${d}brain.db" "SELECT COUNT(*) FROM nodes;" 2>/dev/null || echo "?")
+                else
+                    has_db=false nodes="none"
+                fi
                 local label="live"
                 if [ -z "$owner" ] || [ ! -d "$owner" ]; then
                     label="orphan"
@@ -211,7 +240,8 @@ cmd_hotzone() {
                     # rejects both the bare key {label: ...} AND the variable
                     # $label; 1.7 tolerates them. Quote the key, avoid the name.
                     row=$(jq -n --arg lbl "$label" --arg path "${d%/}" --arg nodes "$nodes" --arg owner "${owner:-}" \
-                        '{"label": $lbl, "path": $path, "nodes": (($nodes|tonumber?) // null), "owner": (if $owner == "" then null else $owner end)}')
+                        --arg db "$has_db" \
+                        '{"label": $lbl, "path": $path, "database": ($db == "true"), "nodes": (($nodes|tonumber?) // null), "owner": (if $owner == "" then null else $owner end)}')
                     json_rows="${json_rows:+$json_rows,}$row"
                 else
                     printf '  %-10s  %s  nodes=%-4s  owner=%s\n' "$label" "${d%/}" "$nodes" "${owner:-none}"

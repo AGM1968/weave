@@ -2,9 +2,18 @@
 # Bulky test/capture scratch, not live graph placement (wv-b6cd56).
 # Source and call wv_scratch_create, or execute this file. stdout is a unique
 # owned directory; diagnostics go to stderr. The caller removes ONLY that child.
+
+# wv_scratch_root: the directory scratch trees are made under, as written (not
+# canonicalized, not created). The one definition wv_scratch_create and the
+# hot-zone owner predicate read (wv-42cc31): a zone whose owner was a scratch
+# tree under it is known gone once that tree is.
+wv_scratch_root() {
+    printf '%s\n' "${WV_SCRATCH_ROOT:-${TMPDIR:-${XDG_CACHE_HOME:-$HOME/.cache}/weave/scratch}}"
+}
+
 wv_scratch_create() {
     local root minimum available
-    root="${WV_SCRATCH_ROOT:-${TMPDIR:-${XDG_CACHE_HOME:-$HOME/.cache}/weave/scratch}}"
+    root=$(wv_scratch_root)
     minimum="${WV_SCRATCH_MIN_KB:-1048576}"
     case "$minimum" in
         ''|*[!0-9]*) echo "Weave scratch: WV_SCRATCH_MIN_KB must be a nonnegative integer" >&2; return 1 ;;

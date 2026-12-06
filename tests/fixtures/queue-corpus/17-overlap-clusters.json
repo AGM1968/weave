@@ -1,0 +1,318 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "overlap-clusters",
+  "shape": "overlap-pass-linked-clusters",
+  "summary": "Clusters under one epic that the first overlap pass judged related but separate and linked; already-linked pairs raise no overlap diagnostic, an unlinked similar pair does.",
+  "provenance": {
+    "observed": "2026-11-26",
+    "nodes": [
+      "wv-694f1b",
+      "wv-eb8d26"
+    ],
+    "note": "8 clusters, owner label overlap, panel verdict link; evidence in the S0 overlap pass record (fbfe6475e)"
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-26",
+    "basis": "judge panel 180935b26 (docs/findings/judge-queue-labels-s0-2026-11-26) and owner rulings on Q5, Q8 and Q9 (re-run, wv-d92d61); overlap moved to a provider observation with labels unchanged (owner ruling 2026-11-27, wv-202a30); re-reviewed by the owner 2026-11-27",
+    "corrections": [
+      "2026-11-26 correction (wv-d92d61): owner ruling on the Q9 re-run (panel: separate, conclusive). An open finding is labelled deferred with reason kind_not_ready_work (authority wv_ready_pred_kind); work_class, leverage and caveats unchanged."
+    ]
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    },
+    "overlap_pairs": {
+      "provider": "owner-theme-pass",
+      "pairs": [
+        [
+          "wv-11002",
+          "wv-11003"
+        ],
+        [
+          "wv-11004",
+          "wv-11005"
+        ],
+        [
+          "wv-11005",
+          "wv-11006"
+        ],
+        [
+          "wv-11009",
+          "wv-1100a"
+        ],
+        [
+          "wv-11007",
+          "wv-11008"
+        ]
+      ]
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-11001",
+        "text": "epic: tools that report a clean result they did not earn",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "epic",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-11002",
+        "text": "finding: discovery recall misses decisions",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "finding",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-11003",
+        "text": "task: measure discovery recall",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-11004",
+        "text": "finding: health hides contradictions",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "finding",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-11005",
+        "text": "task: contradiction check in health",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-11006",
+        "text": "task: health score counts stale nodes",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-11007",
+        "text": "finding: a close cites a commit that does not exist",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "finding",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-11008",
+        "text": "task: verify citations at close",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-11009",
+        "text": "finding: hot zone names collide",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "finding",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-1100a",
+        "text": "task: name hot zones by identity",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      }
+    ],
+    "edges": [
+      {
+        "source": "wv-11002",
+        "target": "wv-11001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-11003",
+        "target": "wv-11001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-11004",
+        "target": "wv-11001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-11005",
+        "target": "wv-11001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-11006",
+        "target": "wv-11001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-11007",
+        "target": "wv-11001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-11008",
+        "target": "wv-11001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-11009",
+        "target": "wv-11001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-1100a",
+        "target": "wv-11001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-11002",
+        "target": "wv-11003",
+        "type": "relates_to"
+      },
+      {
+        "source": "wv-11004",
+        "target": "wv-11005",
+        "type": "relates_to"
+      },
+      {
+        "source": "wv-11005",
+        "target": "wv-11006",
+        "type": "relates_to"
+      },
+      {
+        "source": "wv-11009",
+        "target": "wv-1100a",
+        "type": "relates_to"
+      }
+    ]
+  },
+  "expected": {
+    "wv-11001": {
+      "disposition": "container",
+      "work_class": "unknown",
+      "leverage": "container",
+      "reasons": [
+        "container_has_open_children"
+      ]
+    },
+    "wv-11002": {
+      "disposition": "deferred",
+      "work_class": "unknown",
+      "leverage": "leaf",
+      "reasons": [
+        "kind_not_ready_work"
+      ]
+    },
+    "wv-11003": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "leaf"
+    },
+    "wv-11004": {
+      "disposition": "deferred",
+      "work_class": "unknown",
+      "leverage": "leaf",
+      "reasons": [
+        "kind_not_ready_work"
+      ]
+    },
+    "wv-11005": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "leaf"
+    },
+    "wv-11006": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "leaf"
+    },
+    "wv-11009": {
+      "disposition": "deferred",
+      "work_class": "unknown",
+      "leverage": "leaf",
+      "reasons": [
+        "kind_not_ready_work"
+      ]
+    },
+    "wv-1100a": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "leaf"
+    },
+    "wv-11007": {
+      "disposition": "deferred",
+      "work_class": "unknown",
+      "leverage": "leaf",
+      "caveats": [
+        "overlap_candidate"
+      ],
+      "reasons": [
+        "kind_not_ready_work"
+      ]
+    },
+    "wv-11008": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "leaf",
+      "caveats": [
+        "overlap_candidate"
+      ]
+    }
+  }
+}

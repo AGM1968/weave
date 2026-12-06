@@ -20,7 +20,7 @@ sed_inplace() {
         return 2
     fi
     local file="${!#}" tmp rc=0
-    tmp=$(mktemp) || return 1
+    tmp=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || return 1
     sed "${@:1:$#-1}" "$file" > "$tmp" || rc=$?
     if [ "$rc" -eq 0 ]; then
         cat "$tmp" > "$file" || rc=$?

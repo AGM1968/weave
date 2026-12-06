@@ -33,7 +33,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WV="$REPO_ROOT/scripts/wv"
 
 # Isolated test environment
-TEST_DIR=$(mktemp -d)
+TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 export WV_HOT_ZONE="$TEST_DIR/hot"
 export WV_DB="$TEST_DIR/hot/brain.db"
 export WV_REQUIRE_LEARNING=0
@@ -70,7 +70,7 @@ battery() {
     if [ "$tier" = "H" ]; then
         set +e
         "$WV" "$name" --help >/dev/null 2>&1
-        local rc=$?
+        local rc="$?"
         set -e
         if [ "$rc" -eq 0 ]; then
             echo -e "  ${GREEN}✓${NC} $name (help-only)"
@@ -82,10 +82,10 @@ battery() {
     fi
 
     local out_f err_f rc
-    out_f=$(mktemp) err_f=$(mktemp)
+    out_f=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") err_f=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     set +e
     "$WV" "$@" >"$out_f" 2>"$err_f"
-    rc=$?
+    rc="$?"
     set -e
 
     local fail=""
@@ -95,10 +95,10 @@ battery() {
         fail="rc=$rc"
     fi
     if grep -qE -- "$ERROR_MARKERS" "$out_f" "$err_f" 2>/dev/null; then
-        fail="${fail:+$fail, }error marker: $(grep -hoE -- "$ERROR_MARKERS" "$out_f" "$err_f" | head -1)"
+        fail="${fail:+"$fail", }error marker: $(grep -hoE -- "$ERROR_MARKERS" "$out_f" "$err_f" | head -1)"
     fi
     if [ "$tier" = "J" ] && ! jq -e . <"$out_f" >/dev/null 2>&1; then
-        fail="${fail:+$fail, }stdout not valid JSON"
+        fail="${fail:+"$fail", }stdout not valid JSON"
     fi
 
     if [ -z "$fail" ]; then
@@ -153,6 +153,7 @@ battery J memory     memory recall --agent=codex --json
 battery J list       list --json
 battery R show       show "$N_PIPE"
 battery R ready      ready
+battery J queue      queue --json-v2
 battery J status     status --json
 battery R pending-close pending-close
 battery W update     update "$N_PIPE" --metadata='{"battery":"O'\''Neil | piped"}'
@@ -189,10 +190,12 @@ battery H enrich-topology
 echo "--- data ---"
 battery W sync       sync
 battery W load       load
-# compact's active-agent guard correctly refuses while a node is claimed —
-# close the seeded active node so the dry-run exercises the normal path.
+# Close the seeded active node so the prune dry-run below exercises the
+# normal path.
 "$WV" "done" "$N_APOS" --skip-verification >/dev/null 2>&1 || "$WV" "done" "$N_APOS" >/dev/null 2>&1
-battery R compact    compact --dry-run
+# Compaction is Stage A only (wv-00a3ba): it needs a committed cutover marker
+# this repo does not have; tests/test-delta-retention.sh asserts it in full.
+battery H compact
 battery R prune      prune --dry-run
 # Full assertions live in test-node-kind.sh; the dry run writes nothing.
 battery J kind       kind backfill --json
@@ -214,7 +217,7 @@ battery R doctor     doctor
 battery J hotzone    hotzone list --json
 # hotzone outside a git repo must hint, not stay silent (wv-b75fbe)
 TESTS_RUN=$((TESTS_RUN + 1))
-NONREPO=$(mktemp -d)
+NONREPO=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 # Outside a repo means no override too: the suite's exported hot zone belongs to
 # its fixture repo, and wv refuses it anywhere else (wv-5e804e).
 hz_err=$( (cd "$NONREPO" && env -u WV_HOT_ZONE -u WV_DB "$WV" hotzone list 2>&1 >/dev/null) || true )
@@ -228,7 +231,7 @@ rm -rf "$NONREPO"
 
 # An existing global hot-zone parent used to hide an early-return omission.
 # Exercise both parent states privately, keeping diagnostics off JSON stdout.
-NONREPO=$(mktemp -d)
+NONREPO=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 mkdir "$NONREPO/outside"
 hz_env=(env -u WV_HOT_ZONE -u WV_DB -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE
     "GIT_CEILING_DIRECTORIES=$NONREPO" WV_TEST_MODE=1 "WV_TEST_HOT_ZONE_ROOT=$NONREPO/root")
@@ -245,7 +248,7 @@ for hz_state in missing existing; do
         TESTS_RUN=$((TESTS_RUN + 1))
         hz_rc=0
         (cd "$NONREPO/outside" && "${hz_env[@]}" "$WV" "${hz_args[@]}") \
-            >"$NONREPO/out" 2>"$NONREPO/err" || hz_rc=$?
+            >"$NONREPO/out" 2>"$NONREPO/err" || hz_rc="$?"
         if [ "$hz_rc" -eq 0 ] && grep -q "not inside a git repo" "$NONREPO/err" \
             && { [ "$hz_format" = text ] || jq -e 'type == "array"' "$NONREPO/out" >/dev/null; }; then
             echo -e "  ${GREEN}✓${NC} hotzone $hz_format outside repo hints with $hz_state parent"
@@ -258,7 +261,7 @@ for hz_state in missing existing; do
 done
 TESTS_RUN=$((TESTS_RUN + 1))
 hz_rc=0
-"${hz_env[@]}" "$WV" hotzone list --json >"$NONREPO/out" 2>"$NONREPO/err" || hz_rc=$?
+"${hz_env[@]}" "$WV" hotzone list --json >"$NONREPO/out" 2>"$NONREPO/err" || hz_rc="$?"
 if [ "$hz_rc" -eq 0 ] && ! grep -q "not inside a git repo" "$NONREPO/err" \
     && jq -e 'type == "array"' "$NONREPO/out" >/dev/null; then
     echo -e "  ${GREEN}✓${NC} hotzone inside repo keeps JSON valid without a non-repo hint"
@@ -268,6 +271,7 @@ else
 fi
 rm -rf "$NONREPO"
 battery R recover    recover
+battery J hold       hold status --json
 # mcp-status rc reflects server-built state — env-dependent in scratch
 battery H mcp-status
 battery J health     health --json
@@ -314,12 +318,13 @@ TESTS_RUN=$((TESTS_RUN + 1))
 DISPATCH=$(awk '/case "\$cmd" in/,/^    esac/' "$REPO_ROOT/scripts/wv" \
     | grep -oE '^\s+[a-z][a-z0-9|_-]*\)' | tr -d ' )' | cut -d'|' -f1 | sort -u)
 MISSING=""
-for c in $DISPATCH; do
+while IFS= read -r c; do
+    [ -n "$c" ] || continue
     case " $EXERCISED $SKIPPED " in
         *" $c "*) ;;
         *) MISSING="$MISSING $c" ;;
     esac
-done
+done <<< "$DISPATCH"
 if [ -z "$MISSING" ]; then
     echo -e "  ${GREEN}✓${NC} coverage: all $(( $(echo "$DISPATCH" | wc -w) )) dispatch commands exercised or skip-documented"
     TESTS_PASSED=$((TESTS_PASSED + 1))

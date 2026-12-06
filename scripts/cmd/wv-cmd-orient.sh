@@ -214,7 +214,7 @@ _bootstrap_codex_json() {
     # Use the durable config.env path when set; fall back to the persistent default.
     # The /tmp hot-zone path was previously used here but is ephemeral
     # and diverges from WV_CALL_LOG — two writers, two paths, no coordination.
-    telemetry_log="${WV_CALL_LOG:-${WV_CALL_LOG_DEFAULT:-$HOME/.local/share/weave/wv_calls.jsonl}}"
+    telemetry_log="${WV_CALL_LOG:-${WV_CALL_LOG_DEFAULT:-"$HOME"/.local/share/weave/wv_calls.jsonl}}"
     telemetry_token=$(_bootstrap_shell_token "$telemetry_log")
     local telemetry_enabled=false telemetry_writable=false
     [ -n "${WV_CALL_LOG:-}" ] && telemetry_enabled=true
@@ -401,7 +401,7 @@ _bootstrap_heavy_tier_json() {
     top=$(git rev-parse --show-toplevel 2>/dev/null) || { echo 'null'; return 0; }
     # An unavailable map is not one without [heavy]: it says unknown (wv-b02828).
     local map_text map_rc=0
-    map_text=$(wv_config_read "$WEAVE_DIR/test-map.conf") || map_rc=$?
+    map_text=$(wv_config_read "$WEAVE_DIR/test-map.conf") || map_rc="$?"
     [ "$map_rc" -eq 2 ] && { echo 'null'; return 0; }
     upstream=$(git -C "$top" rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null) \
         || { echo 'null'; return 0; }
@@ -419,14 +419,15 @@ _bootstrap_heavy_tier_json() {
     # (null) only when no map, in the working tree or any of those commits,
     # declares one; the header is read as the router reads it (wv-ee5e36).
     local commits ids c p text heavy=no any_files=no
+    local -a commit_list=() parent_list=()
     commits=$(git -C "$top" rev-list "$upstream..HEAD" 2>/dev/null) || {
         jq -cn --arg u "$upstream" --arg r "git rev-list $upstream..HEAD failed" "$unknown"
         return 0
     }
     grep -qE '^[[:space:]]*\[heavy\]' <<< "$map_text" && heavy=yes
+    [ -z "$commits" ] || mapfile -t commit_list <<< "$commits"
     if [ "$heavy" = no ] && [ -n "$commits" ]; then
-        # shellcheck disable=SC2086  # a commit list, split on purpose
-        ids=$(git -C "$top" rev-list --no-walk=unsorted --parents $commits 2>/dev/null) || {
+        ids=$(git -C "$top" rev-list --no-walk=unsorted --parents "${commit_list[@]}" 2>/dev/null) || {
             jq -cn --arg u "$upstream" --arg r "the unpushed commits' parents could not be listed" "$unknown"
             return 0
         }
@@ -447,8 +448,11 @@ _bootstrap_heavy_tier_json() {
     # to (), which wiped the revisions set ahead of the first call, and that
     # call routed by the working-tree map instead.
     _wv_autoload graph
-    for c in $commits; do
-        files=$(git -C "$top" diff-tree --root -m -r --no-commit-id --name-only --no-renames "$c" 2>/dev/null) \
+    for c in ${commit_list[@]+"${commit_list[@]}"}; do
+        # -z: line mode quoted a non-ASCII path, which routed to other suites
+        # than its own (wv-b2293f); a path holding a newline reads as unknown.
+        files=$(git -C "$top" diff-tree -z --root -m -r --no-commit-id --name-only --no-renames "$c" \
+                2>/dev/null | wv_nul_to_lines; [ "${PIPESTATUS[0]}${PIPESTATUS[1]}" = 00 ]) \
             && parents=$(git -C "$top" rev-parse "$c^@" 2>/dev/null) || {
             jq -cn --arg u "$upstream" --arg r "commit ${c:0:12} could not be read" "$unknown"
             return 0
@@ -458,7 +462,9 @@ _bootstrap_heavy_tier_json() {
         any_files=yes
         mapfile -t file_args <<< "$files"
         revs=("$c")
-        for p in $parents; do revs+=("$p"); done
+        parent_list=()
+        [ -z "$parents" ] || mapfile -t parent_list <<< "$parents"
+        for p in ${parent_list[@]+"${parent_list[@]}"}; do revs+=("$p"); done
         if ! routed=$(_IMPACT_MAP_REVS=("${revs[@]}"); _impact_suites_for_files "${file_args[@]}" 2>/dev/null) \
             || ! heavy_now=$(jq -r '.[] | select(.tier == "heavy") | .name' <<< "$routed" 2>/dev/null); then
             jq -cn --arg u "$upstream" --arg r "the suite selection could not be resolved (wv impact --suites)" "$unknown"
@@ -494,8 +500,12 @@ _bootstrap_heavy_tier_json() {
             st=$(jq -r --arg s "$suite" --arg t "$tree" --arg b "$base" --arg u "$input_base" \
                 --argjson clean "$clean" '
                 .[] | select(.suite == $s) | (.fingerprint | fromjson) as $o
-                | select($clean and $o.tree == $t and $o.base == $b and $o.input_base == $u
-                    and ($o.key | test("^snapshot-v1:[0-9a-f]{64}$")))
+                # A v2 key is keyed by input content, not by the merge-base
+                # (L1, wv-4a6d5e): its exact tree and base bind it; a v1 key
+                # still needs the input base it was computed against.
+                | select($clean and $o.tree == $t and $o.base == $b
+                    and (($o.key | test("^snapshot-v2:[0-9a-f]{64}$"))
+                         or ($o.input_base == $u and ($o.key | test("^snapshot-v1:[0-9a-f]{64}$")))))
                 | if .exit_code == 0 then "green" else "red" end' <<< "${rows:-[]}" 2>/dev/null)
             case "$st" in green|red) ;; *) st=pending ;; esac
             out=$(jq -c --arg s "$suite" --arg t "$st" '. + [{suite: $s, state: $t}]' <<< "$out")
@@ -527,16 +537,23 @@ _bootstrap_load_json() {
 # holder is a gate running now (pid alive and started when recorded); a
 # restarted session sees the push it left behind. Read-only: never takes the
 # lock. null when the library is not beside this module.
+# autocommit_hold is this checkout's weave-autocommit-hold (wv-91a7d9):
+# {state: none|held|pin|stale, record}, from wv_autocommit_hold_state.
 _bootstrap_gate_json() {
-    local lib holder last
+    local lib holder last hold_file hold_out hold_state hold_rec=null
     lib="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" 2>/dev/null && pwd)/wv-gate-hold.sh"
     [ -r "$lib" ] || { echo null; return 0; }
     # shellcheck source=/dev/null
     . "$lib" 2>/dev/null || { echo null; return 0; }
     holder=$(wv_gate_hold_status 2>/dev/null); [ -n "$holder" ] || holder=null
     last=$(wv_gate_push_last 2>/dev/null); [ -n "$last" ] || last=null
+    hold_file=$(git rev-parse --git-path weave-autocommit-hold 2>/dev/null) || hold_file=""
+    hold_out=$(wv_autocommit_hold_state "$hold_file" 2>/dev/null) || hold_out=""
+    hold_state=${hold_out%%$'\n'*}
+    [ "$hold_out" = "$hold_state" ] || hold_rec=${hold_out#*$'\n'}
     jq -cn --slurpfile h <(printf '%s' "$holder") --slurpfile l <(printf '%s' "$last") \
-        '{holder: $h[0], last_push: $l[0]}' 2>/dev/null || echo null
+        --arg hs "${hold_state:-unknown}" --slurpfile hr <(printf '%s' "$hold_rec") \
+        '{holder: $h[0], last_push: $l[0], autocommit_hold: {state: $hs, record: $hr[0]}}' 2>/dev/null || echo null
 }
 
 # _BOOTSTRAP_STALE_FINDING_DAYS — an open finding promoted this many days ago or
@@ -551,8 +568,7 @@ _bootstrap_stale_findings_json() {
     local days="$_BOOTSTRAP_STALE_FINDING_DAYS" count
     count=$(db_query "SELECT COUNT(*) FROM nodes n
         WHERE $(wv_kind_sql n) = 'finding' AND n.status != 'done'
-          AND json_extract(n.metadata, '\$.promoted_at') IS NOT NULL
-          AND CAST((julianday('now') - julianday(json_extract(n.metadata, '\$.promoted_at'))) AS INTEGER) >= $days;" 2>/dev/null) \
+          AND CAST((julianday('now') - julianday($(wv_finding_promoted_sql n))) AS INTEGER) >= $days;" 2>/dev/null) \
         || { echo null; return 0; }
     [[ "$count" =~ ^[0-9]+$ ]] || { echo null; return 0; }
     printf '{"count":%d,"days":%d}\n' "$count" "$days"
@@ -572,7 +588,7 @@ _bootstrap_merge_drivers_json() {
         || { echo null; return 0; }
     missing=$(wv_unregistered_merge_drivers "$root")
     [ -n "$missing" ] || { echo null; return 0; }
-    jq -cn --arg m "$missing" --arg fix "$(wv_merge_driver_remedy "$root" "${WV_LIB_DIR:-$HOME/.local/lib/weave}/merge-trails.py")" \
+    jq -cn --arg m "$missing" --arg fix "$(wv_merge_driver_remedy "$root" "${WV_LIB_DIR:-"$HOME"/.local/lib/weave}/merge-trails.py")" \
         '{missing: ($m | split("\n") | map(select(. != ""))), fix: $fix}'
 }
 
@@ -628,6 +644,15 @@ _bootstrap_readiness_advisories() {
             (if $hold == null then empty else
                 "gate in flight on this checkout: \($hold.kind) held by \($hold.agent_id) (pid \($hold.pid), since \($hold.started_at)\(if ($hold.subject // "") != "" then ", \($hold.subject)" else "" end)) - wait for it; another commit or push gate is refused until it ends"
              end),
+            # A pinned run, or a hand-made hold, stopping the commits Weave makes itself (wv-91a7d9).
+            ($gt.autocommit_hold // null | if . == null then empty
+             elif .state == "pin" then
+                "HEAD pinned at \(.record.head // "" | short) for a run (pid \(.record.pid), since \(.record.pinned_at)\(if (.record.reason // "") != "" then ", \(.record.reason)" else "" end)) - Weave makes no commit of its own; leave HEAD alone until wv hold release"
+             elif .state == "stale" then
+                "the run a pin held has ended (pid \(.record.pid), pinned at \(.record.head // "" | short)) - run wv hold release to commit the deferred graph state"
+             elif .state == "held" then
+                "the commits Weave makes itself are held by a hand-made weave-autocommit-hold file - graph state is not being committed; remove the file when its owner is done"
+             else empty end),
             ($gt.last_push // null | if . == null then empty
              elif .state == "failed" then
                 "last push failed\(if (.detail // "") != "" then " on \(.detail)" else "" end) (exit \(.exit // "?"), ended \(.ended_at // "?"), \(.subject // "")) - fix it, then git push again"
@@ -649,7 +674,7 @@ cmd_bootstrap() {
     local learnings_limit=5
     local ready_limit=10
 
-    while [ $# -gt 0 ]; do
+    while [ "$#" -gt 0 ]; do
         case "$1" in
             --json)          format="json" ;;
             --learnings=*)   learnings_limit="${1#--learnings=}" ;;
@@ -682,7 +707,7 @@ cmd_bootstrap() {
             ;;
     esac
 
-    db_ensure
+    wv_require_graph || return 1
 
     # ── 1. Status counts (single query) ──
     local status_json
@@ -870,7 +895,7 @@ cmd_bootstrap_agent() {
     local learnings_limit=5
     local ready_limit=10
 
-    while [ $# -gt 0 ]; do
+    while [ "$#" -gt 0 ]; do
         case "$1" in
             --json) format="json" ;;
             --learnings=*) learnings_limit="${1#--learnings=}" ;;
@@ -914,7 +939,7 @@ cmd_bootstrap_agent() {
 cmd_digest() {
     local format="text"
 
-    while [ $# -gt 0 ]; do
+    while [ "$#" -gt 0 ]; do
         case "$1" in
             --json) format="json" ;;
             --help|-h) cmd_help digest; return 0 ;;
@@ -998,7 +1023,7 @@ cmd_digest() {
 
 cmd_overview() {
     local format="text"
-    while [ $# -gt 0 ]; do
+    while [ "$#" -gt 0 ]; do
         case "$1" in
             --json) format="json" ;;
             --help|-h) cmd_help overview; return 0 ;;
@@ -1241,9 +1266,12 @@ cmd_preflight() {
     local exists
     exists=$(db_query "SELECT COUNT(*) FROM nodes WHERE id='$id';")
     if [ "$exists" = "0" ]; then
-        cat <<EOF
-{"node_exists":false,"node_active":false,"has_done_criteria":false,"has_blockers":false,"contradictions":[],"context_load":"NONE","warnings":["Node $id not found"],"policy_readiness":{"policy_sensitive":false,"ready":false,"blocking":false,"status":"unavailable","detail":"Node $id not found","hint":"Claim or create the node before evaluating policy readiness.","tracked_files":0,"attribution":{"ready":false,"status":"missing","detail":"Node not found"},"quality":{"ready":false,"status":"unknown","detail":"Node not found"}}}
-EOF
+        jq -cn --arg id "$id" '{node_exists: false, node_active: false, has_done_criteria: false, has_blockers: false,
+            contradictions: [], context_load: "NONE", warnings: ["Node \($id) not found"],
+            policy_readiness: {policy_sensitive: false, ready: false, blocking: false, status: "unavailable",
+                detail: "Node \($id) not found", hint: "Claim or create the node before evaluating policy readiness.",
+                tracked_files: 0, attribution: {ready: false, status: "missing", detail: "Node not found"},
+                quality: {ready: false, status: "unknown", detail: "Node not found"}}}'
         return 0
     fi
 
@@ -1326,10 +1354,15 @@ EOF
     local policy_readiness
     policy_readiness=$(_preflight_policy_readiness "$id")
 
-    # Output JSON
-    cat <<EOF
-{"node_exists":true,"node_active":$node_active,"has_done_criteria":$has_done_criteria,"has_blockers":$has_blockers,"contradictions":$contradictions,"context_load":"$context_load","warnings":$warnings,"policy_readiness":$policy_readiness}
-EOF
+    # Output JSON. Every piece is checked as JSON here: one that is not is a
+    # failure to report, never a document a caller cannot parse.
+    jq -cn --arg na "$node_active" --arg dc "$has_done_criteria" --arg hb "$has_blockers" \
+        --slurpfile co <(printf '%s' "$contradictions") --arg cl "$context_load" \
+        --slurpfile wa <(printf '%s' "$warnings") --slurpfile pr <(printf '%s' "$policy_readiness") \
+        '{node_exists: true, node_active: ($na == "true"), has_done_criteria: ($dc == "true"),
+          has_blockers: ($hb == "true"), contradictions: $co[0], context_load: $cl, warnings: $wa[0],
+          policy_readiness: $pr[0]}' \
+        || { echo '{"error":"preflight could not assemble its result"}'; return 1; }
 }
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1338,7 +1371,7 @@ EOF
 
 cmd_session_summary() {
     local format="text"
-    while [ $# -gt 0 ]; do
+    while [ "$#" -gt 0 ]; do
         case "$1" in --json) format="json" ;; esac
         shift
     done
@@ -1608,7 +1641,7 @@ ${directives:+${directives}
 }Policy source: .weave/.context_policy
 This file is loaded into weave-runtime system prompts. Keep repo-specific instructions below this block.
 ${end}"
-    tmp=$(mktemp) || return 0
+    tmp=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || return 0
     if grep -qF -- "$begin" "$runtime_md"; then
         # block through ENVIRON: BSD awk refuses a newline in a -v value (wv-27b2f5)
         WV_AWK_BLOCK="$block" awk -v begin="$begin" -v end="$end" '
@@ -1626,7 +1659,7 @@ ${end}"
 
 cmd_context_policy() {
     local json=false refresh=false
-    while [ $# -gt 0 ]; do
+    while [ "$#" -gt 0 ]; do
         case "$1" in
             --json) json=true ;;
             --refresh) refresh=true ;;
@@ -1640,7 +1673,7 @@ cmd_context_policy() {
     root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
     weave_dir="$root/.weave"
     default_cache="$weave_dir/.context_policy"
-    cache="${POLICY_CACHE:-$default_cache}"
+    cache="${POLICY_CACHE:-"$default_cache"}"
 
     age=$(( $(date +%s) - $(wv_stat mtime "$cache" || echo 0) ))
     if [ "$refresh" = false ] && [ -s "$cache" ] && [ "$age" -lt 3600 ]; then
@@ -1685,7 +1718,7 @@ cmd_audit_pitfalls() {
     local show_unaddressed=true
     local top=20
 
-    while [ $# -gt 0 ]; do
+    while [ "$#" -gt 0 ]; do
         case "$1" in
             --json) format="json" ;;
             --only-unaddressed) show_addressed=false; show_unaddressed=true ;;
@@ -1843,7 +1876,7 @@ cmd_audit_pitfalls() {
 cmd_repo_class() {
     local action="show" format="text" offline=0 acknowledge=0 class="" repo
     repo=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
-    while [ $# -gt 0 ]; do
+    while [ "$#" -gt 0 ]; do
         case "$1" in
             show|audit) action="$1" ;;
             set)
@@ -1865,12 +1898,12 @@ cmd_repo_class() {
 
     if [ "$action" = "set" ]; then
         [ -n "$class" ] || { echo "wv repo-class set requires owned or vendored-upstream" >&2; return 2; }
-        wv_repository_class_set "$repo" "$class" "$acknowledge" || return $?
+        wv_repository_class_set "$repo" "$class" "$acknowledge" || return "$?"
     fi
 
     local result rc=0
     if [ "$action" = "audit" ]; then
-        result=$(wv_repository_audit_json "$repo" "$offline") || rc=$?
+        result=$(wv_repository_audit_json "$repo" "$offline") || rc="$?"
     else
         result=$(wv_repository_class_json "$repo" "$offline")
     fi

@@ -85,9 +85,9 @@ CYAN='\033[0;36m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
 
-INSTALL_DIR="${WV_INSTALL_DIR:-$HOME/.local/bin}"
-LIB_DIR="${WV_LIB_DIR:-$HOME/.local/lib/weave}"
-CONFIG_DIR="${WV_CONFIG_DIR:-$HOME/.config/weave}"
+INSTALL_DIR="${WV_INSTALL_DIR:-"$HOME"/.local/bin}"
+LIB_DIR="${WV_LIB_DIR:-"$HOME"/.local/lib/weave}"
+CONFIG_DIR="${WV_CONFIG_DIR:-"$HOME"/.config/weave}"
 MANIFEST="$CONFIG_DIR/manifest.txt"
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -190,7 +190,7 @@ do_uninstall() {
 }
 
 _print_uninstall_notes() {
-    local global_settings="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+    local global_settings="${CLAUDE_CONFIG_DIR:-"$HOME"/.claude}/settings.json"
     echo -e "${YELLOW}Note: Config at $CONFIG_DIR preserved (contains user data)${NC}"
     echo ""
     echo "To fully remove Weave including config:"
@@ -217,7 +217,7 @@ do_upgrade() {
     # Get current version
     local current_ver=""
     if [ -f "$LIB_DIR/lib/VERSION" ]; then
-        current_ver=$(cat "$LIB_DIR/lib/VERSION" | tr -d '[:space:]')
+        current_ver=$(tr -d '[:space:]' < "$LIB_DIR/lib/VERSION")
     elif command -v wv &>/dev/null; then
         current_ver=$(wv --version 2>/dev/null | awk '{print $2}')
     fi
@@ -236,7 +236,7 @@ do_upgrade() {
             echo -e "${YELLOW}Warning: git pull failed, using current local version${NC}"
         }
         
-        local new_ver=$(cat "$repo_root/scripts/lib/VERSION" | tr -d '[:space:]')
+        local new_ver=$(tr -d '[:space:]' < "$repo_root/scripts/lib/VERSION")
         echo "New version: $new_ver"
         
         if [ "$current_ver" = "$new_ver" ]; then
@@ -250,7 +250,7 @@ do_upgrade() {
         # Download from GitHub
         echo "Downloading latest from GitHub..."
         local tmp_dir
-        tmp_dir=$(mktemp -d)
+        tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
         trap 'rm -rf "$tmp_dir"' EXIT
         
         curl -sSL "https://raw.githubusercontent.com/AGM1968/weave/main/scripts/lib/VERSION" \
@@ -259,7 +259,7 @@ do_upgrade() {
             return 1
         }
         
-        local new_ver=$(cat "$tmp_dir/VERSION" | tr -d '[:space:]')
+        local new_ver=$(tr -d '[:space:]' < "$tmp_dir/VERSION")
         echo "Latest version: $new_ver"
         
         if [ "$current_ver" = "$new_ver" ]; then
@@ -444,7 +444,7 @@ install_pattern_assets() {
 
     if [ ! -s "$staging/manifest.txt" ] \
         || [ -n "$(tail -c 1 "$staging/manifest.txt")" ] \
-        || [ "$(sort "$staging/manifest.txt" | uniq -d | wc -l)" -ne 0 ]; then
+        || [ -n "$(sort "$staging/manifest.txt" | uniq -d)" ]; then
         rm -rf "$staging"
         return 1
     fi
@@ -501,7 +501,11 @@ PY
 # self-heal both keep the real HOME. Returns 0 when allowed.
 repo_hooks_refresh_allowed() {
     local real_home
-    real_home=$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f6)
+    real_home=""
+    # macOS has no getent; the tilde form below answers there (wv-412db3).
+    if command -v getent >/dev/null 2>&1; then
+        real_home=$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f6)
+    fi
     [ -n "$real_home" ] || real_home=$(eval echo "~$(id -un)" 2>/dev/null)
     [ -n "$real_home" ] && [ -d "$real_home" ] && [ -d "${HOME:-}" ] || return 1
     [ "$(cd "$HOME" && pwd -P)" = "$(cd "$real_home" && pwd -P)" ]
@@ -540,7 +544,7 @@ resolve_git_hook_dir() {
     }
     hooks_path=$(git -C "$repo" config --get core.hooksPath 2>/dev/null || true)
     if [ -n "$hooks_path" ]; then
-        echo "core.hooksPath is set ($hooks_path): git runs hooks only from there, which Weave does not write to. Call the Weave hooks from it, e.g. ${WV_LIB_DIR:-$HOME/.local/lib/weave}/hooks/pre-commit-weave.sh from its pre-commit"
+        echo "core.hooksPath is set ($hooks_path): git runs hooks only from there, which Weave does not write to. Call the Weave hooks from it, e.g. ${WV_LIB_DIR:-"$HOME"/.local/lib/weave}/hooks/pre-commit-weave.sh from its pre-commit"
         return 1
     fi
     case "$hooks" in /*) ;; *) hooks="$(cd "$repo" && pwd -P)/$hooks" ;; esac
@@ -587,12 +591,12 @@ install_git_hook_from_repo() {
             action="updated"
         else
             # Preserved, but say what that costs: this gate is not active.
-            echo -e "  ${YELLOW}⚠${NC} $hook_dst is a custom hook, kept as is — the Weave $hook_name gate is NOT active. Call ${WV_LIB_DIR:-$HOME/.local/lib/weave}/hooks/$hook_src_name from it to enable it." >&2
+            echo -e "  ${YELLOW}⚠${NC} $hook_dst is a custom hook, kept as is — the Weave $hook_name gate is NOT active. Call ${WV_LIB_DIR:-"$HOME"/.local/lib/weave}/hooks/$hook_src_name from it to enable it." >&2
             return 0
         fi
     fi
 
-    local lib_hook="${WV_LIB_DIR:-$HOME/.local/lib/weave}/hooks/$hook_src_name"
+    local lib_hook="${WV_LIB_DIR:-"$HOME"/.local/lib/weave}/hooks/$hook_src_name"
 
     # Write to a same-directory temp and RENAME into place. Copying onto the
     # destination truncates and rewrites the inode -- and the pre-commit hook's
@@ -656,13 +660,87 @@ install_git_hook_module_from_repo() {
 # Main Install
 # ═══════════════════════════════════════════════════════════════════════════
 
+# check_install_lists — refuse, before anything is copied, when a library the
+# CLI sources is missing from either of this installer's file lists (owner
+# ruling on wv-7cbef3). scripts/wv sources its libraries unconditionally, so
+# one missing entry leaves every installed wv command failing after an install
+# that reported success. The set is scripts/wv's `source "$WV_LIB_DIR/..."`
+# lines, every cmd/wv-cmd-*.sh (autoloaded by glob), and what those source in
+# turn. tests/test-install-asset-parity.sh stays as the second line. A
+# download install has no local source to read; the smoke run covers it.
+# Returns 1 naming each missing entry.
+check_install_lists() {
+    [ -f ./scripts/wv ] || return 0
+    local installer="${WV_INSTALLER_PATH:-${BASH_SOURCE[0]}}"
+    local -a queue=(wv) wanted=() missing=()
+    local -A edges=() listed=() seen=()
+    local f ref rel line
+    # Two greps in all (the criterion is under a second): every source edge
+    # in the tree, and every entry in this installer's two lists.
+    while IFS= read -r line; do
+        f="${line%%:*}"; f="${f#./scripts/}"; ref="${line#*:}"
+        rel="${ref#*WV_LIB_DIR}"; rel="${rel#\}}"; rel="${rel#/}"; rel="${rel%\"}"
+        edges["$f"]+="$rel "
+    done < <(grep -oHE 'source "\$\{?WV_LIB_DIR\}?/(lib|cmd)/[A-Za-z0-9_.-]+"' \
+        ./scripts/wv ./scripts/lib/*.sh ./scripts/cmd/*.sh 2>/dev/null || true)
+    # shellcheck disable=SC2016  # the list lines hold a literal $REPO
+    while IFS= read -r line; do
+        listed["$line"]=1
+    done < <(grep -oE '^[[:space:]]*(install_file \./scripts/(lib|cmd)/[A-Za-z0-9_.-]+ |download_file "\$REPO/scripts/(lib|cmd)/[A-Za-z0-9_.-]+" )' \
+        "$installer" | sed -E 's/^[[:space:]]+//' || true)
+    for f in ./scripts/cmd/wv-cmd-*.sh; do
+        [ -f "$f" ] && queue+=("cmd/${f##*/}")
+    done
+    while [ "${#queue[@]}" -gt 0 ]; do
+        f="${queue[0]}"; queue=("${queue[@]:1}")
+        [ -n "${seen["$f"]:-}" ] && continue
+        seen["$f"]=1
+        [ "$f" = wv ] || wanted+=("$f")
+        read -ra _wv_rels <<< "${edges["$f"]:-}"
+        queue+=(${_wv_rels[@]+"${_wv_rels[@]}"})
+    done
+    for rel in "${wanted[@]}"; do
+        if [ ! -f "./scripts/$rel" ]; then
+            missing+=("scripts/$rel is sourced but absent from the source tree")
+            continue
+        fi
+        [ -n "${listed["install_file ./scripts/$rel "]:-}" ] \
+            || missing+=("scripts/$rel is not in the local list: install_file ./scripts/$rel \"\$LIB_DIR/$rel\"")
+        [ -n "${listed["download_file \"\$REPO/scripts/$rel\" "]:-}" ] \
+            || missing+=("scripts/$rel is not in the download list: download_file \"\$REPO/scripts/$rel\" \"\$LIB_DIR/$rel\"")
+    done
+    [ "${#missing[@]}" -eq 0 ] && return 0
+    echo -e "${RED}✗ Install refused: the CLI sources files this installer would not install.${NC}" >&2
+    printf '  %s\n' "${missing[@]}" >&2
+    echo "  Nothing was copied; the existing install is unchanged. Add the entries to $installer and re-run." >&2
+    return 1
+}
+
+# smoke_installed_cli — run the installed wv once after the copy; return 1,
+# naming the failure, when it cannot start (wv-7cbef3). It asks only whether
+# the installed files load, so it runs outside any repository and without the
+# caller's WV_HOT_ZONE/WV_DB: the hot-zone ownership guard refuses an override
+# another repository owns, which says nothing about the install.
+smoke_installed_cli() {
+    local out
+    if out=$(cd / && env -u WV_HOT_ZONE -u WV_DB WV_LIB_DIR="$LIB_DIR" "$INSTALL_DIR/wv" --version 2>&1); then
+        return 0
+    fi
+    echo -e "${RED}✗ Install failed: the installed wv cannot start.${NC}" >&2
+    printf '%s\n' "$out" | sed 's/^/  /' >&2
+    return 1
+}
+
 do_install() {
     local mode_label="Installing"
     [ "$DEV_MODE" = "1" ] && mode_label="Installing (dev mode - symlinks)"
-    
+
     echo -e "${CYAN}━━━ Weave Installer ━━━${NC}"
     echo "$mode_label..."
-    
+
+    # Before any write: a list gap must leave the existing install untouched.
+    check_install_lists || exit 1
+
     # Clear old manifest
     rm -f "$MANIFEST"
     mkdir -p "$(dirname "$MANIFEST")"
@@ -680,8 +758,8 @@ mkdir -p "$CONFIG_DIR"
 # never loads some libraries from before the install and some from after.
 # WV_INSTALLING exempts this installer's own children from that wait.
 WV_INSTALL_LOCK="$CONFIG_DIR/.install-in-progress"
-export WV_INSTALLING=$$
-echo $$ > "$WV_INSTALL_LOCK"
+export WV_INSTALLING="$$"
+echo "$$" > "$WV_INSTALL_LOCK"
 trap 'rm -f "$WV_INSTALL_LOCK"' EXIT
 
 # Create config subdirectories
@@ -717,6 +795,9 @@ if [ -f "./scripts/wv" ]; then
     # Library modules (XDG: ~/.local/lib/weave/lib/)
     install_file ./scripts/lib/wv-config.sh "$LIB_DIR/lib/wv-config.sh"
     install_file ./scripts/lib/wv-db.sh "$LIB_DIR/lib/wv-db.sh"
+    install_file ./scripts/lib/wv-work-order-policy.sh "$LIB_DIR/lib/wv-work-order-policy.sh"
+    install_file ./scripts/lib/wv-ready-facts.sh "$LIB_DIR/lib/wv-ready-facts.sh"
+    install_file ./scripts/lib/wv-overlap.py "$LIB_DIR/lib/wv-overlap.py"
     install_file ./scripts/lib/wv-db-lineage.sh "$LIB_DIR/lib/wv-db-lineage.sh"
     install_file ./scripts/lib/wv-validate.sh "$LIB_DIR/lib/wv-validate.sh"
     install_file ./scripts/lib/wv-cache.sh "$LIB_DIR/lib/wv-cache.sh"
@@ -739,6 +820,7 @@ if [ -f "./scripts/wv" ]; then
     install_file ./scripts/lib/wv-gate-pool.sh "$LIB_DIR/lib/wv-gate-pool.sh"
     install_file ./scripts/lib/wv-gate-supervisor.py "$LIB_DIR/lib/wv-gate-supervisor.py"
     install_file ./scripts/lib/wv-gate-suite.py "$LIB_DIR/lib/wv-gate-suite.py"
+    install_file ./scripts/lib/wv-gate-audit.py "$LIB_DIR/lib/wv-gate-audit.py"
     install_file ./scripts/lib/wv-gate-provision.json "$LIB_DIR/lib/wv-gate-provision.json"
     install_file ./scripts/lib/wv-gate-paths.py "$LIB_DIR/lib/wv-gate-paths.py"
     install_file ./scripts/lib/wv-gate-propose.py "$LIB_DIR/lib/wv-gate-propose.py"
@@ -805,6 +887,8 @@ if [ -f "./scripts/wv" ]; then
     install_file ./scripts/cmd/wv-cmd-recover.sh "$LIB_DIR/cmd/wv-cmd-recover.sh"
     install_file ./scripts/cmd/wv-cmd-quality.sh "$LIB_DIR/cmd/wv-cmd-quality.sh"
     install_file ./scripts/cmd/wv-cmd-findings.sh "$LIB_DIR/cmd/wv-cmd-findings.sh"
+    install_file ./scripts/cmd/wv-cmd-queue.sh "$LIB_DIR/cmd/wv-cmd-queue.sh"
+    install_file ./scripts/cmd/wv-cmd-hold.sh "$LIB_DIR/cmd/wv-cmd-hold.sh"
     install_file ./scripts/cmd/wv-cmd-analyze.sh "$LIB_DIR/cmd/wv-cmd-analyze.sh"
     install_file ./scripts/cmd/wv-cmd-indexer.sh "$LIB_DIR/cmd/wv-cmd-indexer.sh"
     install_file ./scripts/cmd/wv-cmd-query.sh "$LIB_DIR/cmd/wv-cmd-query.sh"
@@ -1041,6 +1125,9 @@ else
     # Library modules (XDG: ~/.local/lib/weave/lib/)
     download_file "$REPO/scripts/lib/wv-config.sh" "$LIB_DIR/lib/wv-config.sh"
     download_file "$REPO/scripts/lib/wv-db.sh" "$LIB_DIR/lib/wv-db.sh"
+    download_file "$REPO/scripts/lib/wv-work-order-policy.sh" "$LIB_DIR/lib/wv-work-order-policy.sh"
+    download_file "$REPO/scripts/lib/wv-ready-facts.sh" "$LIB_DIR/lib/wv-ready-facts.sh"
+    download_file "$REPO/scripts/lib/wv-overlap.py" "$LIB_DIR/lib/wv-overlap.py"
     download_file "$REPO/scripts/lib/wv-db-lineage.sh" "$LIB_DIR/lib/wv-db-lineage.sh"
     download_file "$REPO/scripts/lib/wv-validate.sh" "$LIB_DIR/lib/wv-validate.sh"
     download_file "$REPO/scripts/lib/wv-cache.sh" "$LIB_DIR/lib/wv-cache.sh"
@@ -1063,6 +1150,7 @@ else
     download_file "$REPO/scripts/lib/wv-gate-pool.sh" "$LIB_DIR/lib/wv-gate-pool.sh"
     download_file "$REPO/scripts/lib/wv-gate-supervisor.py" "$LIB_DIR/lib/wv-gate-supervisor.py"
     download_file "$REPO/scripts/lib/wv-gate-suite.py" "$LIB_DIR/lib/wv-gate-suite.py"
+    download_file "$REPO/scripts/lib/wv-gate-audit.py" "$LIB_DIR/lib/wv-gate-audit.py"
     download_file "$REPO/scripts/lib/wv-gate-provision.json" "$LIB_DIR/lib/wv-gate-provision.json"
     download_file "$REPO/scripts/lib/wv-gate-paths.py" "$LIB_DIR/lib/wv-gate-paths.py"
     download_file "$REPO/scripts/lib/wv-gate-propose.py" "$LIB_DIR/lib/wv-gate-propose.py"
@@ -1100,7 +1188,7 @@ else
         echo "installed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
         echo "source_path=remote:$REPO"
         echo "commit=unknown"
-        echo "describe=remote-$(cat "$LIB_DIR/lib/VERSION" 2>/dev/null | tr -d '[:space:]')"
+        echo "describe=remote-$(tr -d '[:space:]' 2>/dev/null < "$LIB_DIR/lib/VERSION")"
         echo "branch=unknown"
         echo "dirty=unknown"
     } > "$LIB_DIR/lib/INSTALL_PROVENANCE" 2>/dev/null || true
@@ -1122,6 +1210,8 @@ else
     download_file "$REPO/scripts/cmd/wv-cmd-recover.sh" "$LIB_DIR/cmd/wv-cmd-recover.sh"
     download_file "$REPO/scripts/cmd/wv-cmd-quality.sh" "$LIB_DIR/cmd/wv-cmd-quality.sh"
     download_file "$REPO/scripts/cmd/wv-cmd-findings.sh" "$LIB_DIR/cmd/wv-cmd-findings.sh"
+    download_file "$REPO/scripts/cmd/wv-cmd-queue.sh" "$LIB_DIR/cmd/wv-cmd-queue.sh"
+    download_file "$REPO/scripts/cmd/wv-cmd-hold.sh" "$LIB_DIR/cmd/wv-cmd-hold.sh"
     download_file "$REPO/scripts/cmd/wv-cmd-analyze.sh" "$LIB_DIR/cmd/wv-cmd-analyze.sh"
     download_file "$REPO/scripts/cmd/wv-cmd-indexer.sh" "$LIB_DIR/cmd/wv-cmd-indexer.sh"
     download_file "$REPO/scripts/cmd/wv-cmd-query.sh" "$LIB_DIR/cmd/wv-cmd-query.sh"
@@ -1147,9 +1237,10 @@ else
         # Fallback: hardcoded list if API is unavailable (rate-limited, offline)
         py_modules="__init__.py models.py cli.py data.py rendering.py labels.py body.py phases.py notify.py digest_cache.py repair_checkpoint.py __main__.py"
     fi
-    for pyfile in $py_modules; do
+    while IFS= read -r pyfile; do
+        [ -n "$pyfile" ] || continue
         download_file "$REPO/scripts/weave_gh/${pyfile}" "$LIB_DIR/weave_gh/${pyfile}"
-    done
+    done < <(tr ' ' '\n' <<< "$py_modules")
     # Python quality package (auto-discover modules from GitHub API)
     mkdir -p "$LIB_DIR/weave_quality"
     local quality_modules
@@ -1161,11 +1252,12 @@ else
         # a module missing here installs a package that imports and then fails at
         # runtime, and this list had already drifted twice before that check
         # existed.
-        quality_modules="__init__.py __main__.py ast_cache.py bash_ast_grep.py bash_heuristic.py classification.py coaching_apply.py coaching_evidence.py db.py external_tools.py findings.py git_metrics.py guides.py hotspots.py listing.py models.py pattern_loader.py prose_rules.py prose_shape.py python_parser.py typescript_parser.py"
+        quality_modules="__init__.py __main__.py ast_cache.py bash_ast_grep.py bash_heuristic.py classification.py coaching_apply.py coaching_evidence.py db.py external_tools.py findings.py git_metrics.py guides.py hotspots.py listing.py models.py overrides.py pattern_loader.py prose_rules.py prose_shape.py python_parser.py typescript_parser.py"
     fi
-    for pyfile in $quality_modules; do
+    while IFS= read -r pyfile; do
+        [ -n "$pyfile" ] || continue
         download_file "$REPO/scripts/weave_quality/${pyfile}" "$LIB_DIR/weave_quality/${pyfile}"
-    done
+    done < <(tr ' ' '\n' <<< "$quality_modules")
     # Quality rules directory
     mkdir -p "$LIB_DIR/weave_quality/rules"
     for rule_file in bash_cc typescript_cc typescript_functions; do
@@ -1201,10 +1293,11 @@ else
     if [ -z "$coaching_guides" ]; then
         coaching_guides="_clean.md _incomplete.md _uncoached.md register.md swallowed-exception.md swallowed-exception.python.md vacuous-verification.md unsafe-subprocess.md unquoted-expansion.md generated-vocabulary.md filler.md unearned-significance.md self-attested-virtue.md work-context-leakage.md punctuation-density.md malformed-markup.md citation-integrity.md metadata-formatting.md design-flaw.md"
     fi
-    for guide_file in $coaching_guides; do
+    while IFS= read -r guide_file; do
+        [ -n "$guide_file" ] || continue
         download_file "$REPO/scripts/weave_quality/guides/${guide_file}" \
             "$LIB_DIR/weave_quality/guides/${guide_file}"
-    done
+    done < <(tr ' ' '\n' <<< "$coaching_guides")
     # Pure coaching package
     mkdir -p "$LIB_DIR/weave_coaching"
     local coaching_modules
@@ -1213,10 +1306,11 @@ else
     if [ -z "$coaching_modules" ]; then
         coaching_modules="__init__.py planner.py view.py"
     fi
-    for coaching_file in $coaching_modules; do
+    while IFS= read -r coaching_file; do
+        [ -n "$coaching_file" ] || continue
         download_file "$REPO/scripts/weave_coaching/${coaching_file}" \
             "$LIB_DIR/weave_coaching/${coaching_file}"
-    done
+    done < <(tr ' ' '\n' <<< "$coaching_modules")
     # Machine-readable contracts the runtime reads
     mkdir -p "$LIB_DIR/contracts"
     for contract_file in violation-vocabulary-v1.json coaching-promotion-v1.schema.json \
@@ -1336,14 +1430,14 @@ else
     source "$LIB_DIR/lib/wv-skill-retirement.sh"
     _wv_sk_prev="${WV_RETIRED_SKILLS[*]}"
 fi
-for _wv_sk in $_wv_sk_prev; do
+while IFS= read -r _wv_sk; do
     [[ "$_wv_sk" =~ ^[a-z0-9-]+$ ]] || continue
     case " ${WV_CONFIG_SKILLS[*]} " in *" $_wv_sk "*) continue ;; esac
     [ -d "$CONFIG_DIR/skills/$_wv_sk" ] || continue
     grep -qF 'WEAVE-MANAGED-SKILL' "$CONFIG_DIR/skills/$_wv_sk/SKILL.md" 2>/dev/null && continue
     rm -rf "${CONFIG_DIR:?}/skills/${_wv_sk:?}"
     echo -e "  ${GREEN}✓${NC} skills/$_wv_sk (no longer shipped, removed)"
-done
+done < <(tr ' ' '\n' <<< "$_wv_sk_prev")
 : > "$_wv_sk_manifest"   # empty, not one blank line, when nothing ships
 for _wv_sk in "${WV_CONFIG_SKILLS[@]}"; do printf '%s\n' "$_wv_sk" >> "$_wv_sk_manifest"; done
 
@@ -1360,7 +1454,7 @@ install_pattern_assets
 # Alt-A: Register all hooks globally in ~/.claude/settings.json
 # Per-project settings.json should have NO hooks key (it would shadow global hooks)
 merge_global_claude_settings() {
-    local global_settings="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+    local global_settings="${CLAUDE_CONFIG_DIR:-"$HOME"/.claude}/settings.json"
     local hooks_dir="$CONFIG_DIR/hooks"
 
     mkdir -p "$(dirname "$global_settings")"
@@ -1441,6 +1535,7 @@ merge_global_claude_settings() {
 }
 merge_global_claude_settings
 
+smoke_installed_cli || exit 1
 echo -e "${GREEN}✓ Installed wv to $INSTALL_DIR${NC}"
 echo -e "${GREEN}✓ Installed lib modules to $LIB_DIR${NC}"
 
@@ -1608,9 +1703,38 @@ REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 # land under .claude/, .github/, .vscode/, .codex/, .weave/, scripts/ and the
 # root.
 _IR_FILES_BEFORE=""
+# _ir_dirty_snapshot — every path git reports as changed against HEAD or as
+# untracked (ignored files excluded), one "path<TAB>content-hash" line each
+# ("deleted" for a path that is gone), sorted. Taken before and after an
+# --update, a line only the second listing holds is a change this run made,
+# so the commit hint stages exactly those and never the operator's own
+# earlier edits (wv-fcca74). One git hash-object for all paths, not one each.
+_ir_dirty_snapshot() {
+    (
+        cd "$REPO_ROOT" || exit 0
+        # -z: line mode quotes a path with a non-ASCII or special byte, which
+        # then failed [ -f ] and read as deleted in both snapshots, so a change
+        # to it was never named (wv-b2293f). Records stay one per line, so a
+        # path holding a newline or tab cannot be named here and is skipped.
+        # read -d '' (not mapfile -d): bash 3.2 on macOS runs this installer.
+        local p
+        local -a present=()
+        {
+            while IFS= read -r -d '' p; do
+                case "$p" in *$'\n'* | *$'\t'*) continue ;; esac
+                if [ -f "$p" ]; then present+=("$p"); else printf '%s\tdeleted\n' "$p"; fi
+            done < <({ git diff -z --name-only HEAD 2>/dev/null; git ls-files -z --others --exclude-standard 2>/dev/null; })
+            [ "${#present[@]}" -eq 0 ] \
+                || paste <(printf '%s\n' "${present[@]}") <(git hash-object -- "${present[@]}" 2>/dev/null)
+        } | sort -u
+    )
+}
+_IR_DIRTY_BEFORE=""
 if [ "$UPDATE_MODE" = "1" ]; then
-    _IR_FILES_BEFORE=$(mktemp)
+    _IR_FILES_BEFORE=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     (cd "$REPO_ROOT" && find . -path ./.git -prune -o -type f -print 2>/dev/null | sort) > "$_IR_FILES_BEFORE"
+    _IR_DIRTY_BEFORE=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
+    _ir_dirty_snapshot > "$_IR_DIRTY_BEFORE"
 fi
 
 # _wv_localize_agent_block — correct a managed agent block for THIS repo.
@@ -1643,6 +1767,45 @@ _wv_localize_agent_block() {
         skip == 1 { skip = 0 }
         { print }
     '
+}
+
+# _wv_swap_marked_block <file> <begin-ere> <end-ere> — replace the managed block
+# from the first line matching <begin-ere> through the next line matching
+# <end-ere> with $WV_AWK_BLOCK (which carries its own marker lines), and copy
+# every line outside the markers unchanged. The callers cut the text around
+# the block with $(awk ...), and command substitution strips trailing newlines,
+# so the blank line between a file's preamble and the block was lost on every
+# run after the first: init-repo in a fresh clone dirtied the CLAUDE.md the
+# first run had committed (wv-a2497b). A begin marker with no end marker leaves
+# the file as it was rather than dropping what follows. The block reaches awk
+# through ENVIRON: BSD awk refuses a newline in a -v value (wv-27b2f5).
+_wv_swap_marked_block() {
+    local _sw_file="$1" _sw_tmp
+    _sw_tmp=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || return 1
+    if ! WV_AWK_BEGIN="$2" WV_AWK_END="$3" awk '
+        BEGIN { b = ENVIRON["WV_AWK_BEGIN"]; e = ENVIRON["WV_AWK_END"]; blk = ENVIRON["WV_AWK_BLOCK"] }
+        state == 0 && $0 ~ b { state = 1; held = $0 "\n"; if ($0 ~ e) { printf "%s\n", blk; state = 2 } ; next }
+        state == 1 { held = held $0 "\n"; if ($0 ~ e) { printf "%s\n", blk; state = 2 } ; next }
+        { print }
+        END { if (state == 1) printf "%s", held }
+    ' "$_sw_file" > "$_sw_tmp"; then
+        rm -f "$_sw_tmp"
+        return 1
+    fi
+    cat "$_sw_tmp" > "$_sw_file"
+    rm -f "$_sw_tmp"
+}
+
+# _wv_prepend_block <file> — put $WV_AWK_BLOCK and one blank line before the
+# file's existing text, which is copied as it is. Reading it through
+# $(cat ...) dropped its trailing blank lines (wv-a2497b, same class).
+_wv_prepend_block() {
+    local _pp_file="$1" _pp_tmp _pp_rc
+    _pp_tmp=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || return 1
+    { printf '%s\n\n' "$WV_AWK_BLOCK"; cat "$_pp_file"; } > "$_pp_tmp" && cat "$_pp_tmp" > "$_pp_file"
+    _pp_rc=$?
+    rm -f "$_pp_tmp"
+    return "$_pp_rc"
 }
 
 CONFIG_DIR="${WV_CONFIG_DIR:-$HOME/.config/weave}"
@@ -1738,7 +1901,7 @@ resolve_git_hook_dir() {
     }
     hooks_path=$(git -C "$repo" config --get core.hooksPath 2>/dev/null || true)
     if [ -n "$hooks_path" ]; then
-        echo "core.hooksPath is set ($hooks_path): git runs hooks only from there, which Weave does not write to. Call the Weave hooks from it, e.g. ${WV_LIB_DIR:-$HOME/.local/lib/weave}/hooks/pre-commit-weave.sh from its pre-commit"
+        echo "core.hooksPath is set ($hooks_path): git runs hooks only from there, which Weave does not write to. Call the Weave hooks from it, e.g. ${WV_LIB_DIR:-"$HOME"/.local/lib/weave}/hooks/pre-commit-weave.sh from its pre-commit"
         return 1
     fi
     case "$hooks" in /*) ;; *) hooks="$(cd "$repo" && pwd -P)/$hooks" ;; esac
@@ -1785,12 +1948,12 @@ install_git_hook_from_repo() {
             action="updated"
         else
             # Preserved, but say what that costs: this gate is not active.
-            echo -e "  ${YELLOW}⚠${NC} $hook_dst is a custom hook, kept as is — the Weave $hook_name gate is NOT active. Call ${WV_LIB_DIR:-$HOME/.local/lib/weave}/hooks/$hook_src_name from it to enable it." >&2
+            echo -e "  ${YELLOW}⚠${NC} $hook_dst is a custom hook, kept as is — the Weave $hook_name gate is NOT active. Call ${WV_LIB_DIR:-"$HOME"/.local/lib/weave}/hooks/$hook_src_name from it to enable it." >&2
             return 0
         fi
     fi
 
-    local lib_hook="${WV_LIB_DIR:-$HOME/.local/lib/weave}/hooks/$hook_src_name"
+    local lib_hook="${WV_LIB_DIR:-"$HOME"/.local/lib/weave}/hooks/$hook_src_name"
 
     # Write to a same-directory temp and RENAME into place. Copying onto the
     # destination truncates and rewrites the inode -- and the pre-commit hook's
@@ -2094,7 +2257,7 @@ if [ ! -f "$RUNTIME_MD" ]; then
     echo -e "  ${GREEN}✓${NC} .weave/runtime.md"
 elif ! grep -qF -- "$RUNTIME_MD_MARKER_BEGIN" "$RUNTIME_MD"; then
     # No context block at all — prepend both blocks
-    _tmp_runtime=$(mktemp)
+    _tmp_runtime=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     {
         printf '%s\n\n' "$RUNTIME_MD_BLOCK"
         _runtime_content_block
@@ -2105,7 +2268,7 @@ elif ! grep -qF -- "$RUNTIME_MD_MARKER_BEGIN" "$RUNTIME_MD"; then
     echo -e "  ${GREEN}✓${NC} .weave/runtime.md (managed blocks prepended)"
 elif ([ "$UPDATE_MODE" = "1" ] || [ "$FORCE_MODE" = "1" ]) && ! grep -qF -- "$RUNTIME_MD_CONTENT_BEGIN" "$RUNTIME_MD"; then
     # Has context block but no content block — inject content block after context block
-    _tmp_runtime=$(mktemp)
+    _tmp_runtime=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     # Through ENVIRON: BSD awk refuses a newline in a -v value (wv-27b2f5).
     WV_AWK_CONTENT="$(_runtime_content_block)" awk '
         BEGIN { content = ENVIRON["WV_AWK_CONTENT"] }
@@ -2115,16 +2278,9 @@ elif ([ "$UPDATE_MODE" = "1" ] || [ "$FORCE_MODE" = "1" ]) && ! grep -qF -- "$RU
     mv "$_tmp_runtime" "$RUNTIME_MD"
     echo -e "  ${GREEN}✓${NC} .weave/runtime.md (content block injected)"
 elif [ "$UPDATE_MODE" = "1" ] || [ "$FORCE_MODE" = "1" ]; then
-    # Has both blocks — surgical swap of content block, preserve everything outside
-    _before=$(awk '/BEGIN WEAVE RUNTIME CONTENT/{exit} {print}' "$RUNTIME_MD")
-    _after=$(awk '/END WEAVE RUNTIME CONTENT/{found=1; next} found{print}' "$RUNTIME_MD")
-    _tmp_runtime=$(mktemp)
-    {
-        [ -n "$_before" ] && printf '%s\n\n' "$_before"
-        _runtime_content_block
-        [ -n "$_after" ] && printf '%s\n' "$_after"
-    } > "$_tmp_runtime"
-    mv "$_tmp_runtime" "$RUNTIME_MD"
+    # Has both blocks — swap the content block, everything outside it byte for byte
+    WV_AWK_BLOCK="$(_runtime_content_block)" _wv_swap_marked_block "$RUNTIME_MD" \
+        'BEGIN WEAVE RUNTIME CONTENT' 'END WEAVE RUNTIME CONTENT'
     echo -e "  ${GREEN}✓${NC} .weave/runtime.md (content block updated)"
 else
     echo -e "  ${YELLOW}⊘${NC} .weave/runtime.md (already exists, skipped)"
@@ -2139,9 +2295,19 @@ WEAVE_PATTERNS=(
     "!.weave/state.sql"
     "!.weave/quality-adjudications.jsonl"
     "!.claude/settings.json"
-    ".claude/settings.local.json"
+    "${WV_LOCAL_HARNESS_FILES[@]}"
 )
 if [ -f "$GITIGNORE" ]; then
+    # A retired runtime entry is graph state now (wv-9aba8b): remove the exact
+    # line Weave wrote, every other line as it was.
+    for _retired in "${WV_RETIRED_RUNTIME_IGNORES[@]}"; do
+        if grep -qxF -- "$_retired" "$GITIGNORE"; then
+            _gi_tmp=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
+            awk -v r="$_retired" '$0 != r' "$GITIGNORE" > "$_gi_tmp" && cat "$_gi_tmp" > "$GITIGNORE"
+            rm -f "$_gi_tmp"
+            echo -e "  ${GREEN}✓${NC} .gitignore: removed $_retired (it is committed graph state now)"
+        fi
+    done
     added=0
     for entry in "${WEAVE_PATTERNS[@]}"; do
         if ! grep -qxF -- "$entry" "$GITIGNORE"; then
@@ -2169,6 +2335,14 @@ _wv_tracked_runtime=$(wv_runtime_tracked "$REPO_ROOT" | tr '\n' ' ')
 if [ -n "${_wv_tracked_runtime% }" ]; then
     echo -e "  ${YELLOW}⚠${NC} machine-local runtime files are committed; untrack them (the files stay on disk):"
     echo "      git rm --cached -- ${_wv_tracked_runtime% } && git commit -m 'chore(weave): untrack runtime files'"
+fi
+# A per-user harness file committed before it was ignored keeps being pushed
+# with one person's grants and home paths (wv-1ad2ca). Reported, never untracked
+# here: a human decides (wv-2f9abe). Its old commits keep it; that is theirs too.
+_wv_tracked_local=$(wv_local_harness_tracked "$REPO_ROOT" | tr '\n' ' ')
+if [ -n "${_wv_tracked_local% }" ]; then
+    echo -e "  ${YELLOW}⚠${NC} per-user harness settings are committed, so every push shares one person's permission grants; untrack them (the files stay on disk):"
+    echo "      git rm --cached -- ${_wv_tracked_local% } && git commit -m 'chore: untrack per-user harness settings'"
 fi
 
 # scripts/hooks/ vendor refresh — for a consumer repo that vendors hook sources,
@@ -2254,6 +2428,10 @@ ATTR_BLOCK="${ATTR_MARKER_BEGIN}
 .weave/nodes.jsonl merge=ours -diff linguist-generated
 .weave/edges.jsonl merge=ours -diff linguist-generated
 .weave/quality-adjudications.jsonl merge=union
+# The prune archive (wv-9aba8b): two clones that prune on the same day append
+# to one dated file; union keeps both sides' rows, readers take the latest row
+# per node.
+.weave/archive/*.jsonl merge=union
 .weave/breadcrumbs.md merge=ours
 # Session trails: notes and completion records from both sides are kept, the
 # generated sections are ours until the next save regenerates them (wv-8595fb).
@@ -2275,7 +2453,7 @@ ${ATTR_MARKER_END}"
 if [ -f "$GITATTR" ]; then
     if grep -qF -- "$ATTR_MARKER_BEGIN" "$GITATTR"; then
         # Markers present — replace between them + strip orphaned weave comments
-        tmpattr=$(mktemp)
+        tmpattr=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
         # block through ENVIRON: BSD awk refuses a newline in a -v value (wv-27b2f5)
         WV_AWK_BLOCK="$ATTR_BLOCK" awk -v begin="$ATTR_MARKER_BEGIN" -v end="$ATTR_MARKER_END" '
             BEGIN { block = ENVIRON["WV_AWK_BLOCK"] }
@@ -2295,7 +2473,7 @@ if [ -f "$GITATTR" ]; then
     else
         # No markers — strip old .weave/ entries + associated comments, append marked block
         # This path runs once per repo (upgrade from pre-v1.23.1 format)
-        tmpattr=$(mktemp)
+        tmpattr=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
         awk '
             /^\.weave\// { next }
             /^# .*(merge=ours|merge=theirs|merge driver|ours merge|theirs merge)/ { next }
@@ -2535,19 +2713,13 @@ AGENTSEOF
             } > "$REPO_ROOT/CLAUDE.md"
             echo -e "  ${GREEN}✓${NC} CLAUDE.md (created with Weave block)"
         elif grep -q 'BEGIN WEAVE CLAUDE\.MD\|WEAVE-BLOCK-START' "$REPO_ROOT/CLAUDE.md"; then
-            # Existing with block: surgical replace using awk (no sed 1,/REGEX/ first-line gotcha)
-            _before=$(awk '/BEGIN WEAVE CLAUDE\.MD|WEAVE-BLOCK-START/{exit} {print}' "$REPO_ROOT/CLAUDE.md")
-            _after=$(awk '/END WEAVE CLAUDE\.MD|WEAVE-BLOCK-END/{found=1; next} found{print}' "$REPO_ROOT/CLAUDE.md")
-            {
-                [ -n "$_before" ] && printf '%s\n' "$_before"
-                printf '%s\n' "$_weave_block"
-                [ -n "$_after" ] && printf '%s\n' "$_after"
-            } > "$REPO_ROOT/CLAUDE.md"
+            # Existing with block: swap it, everything outside it byte for byte
+            WV_AWK_BLOCK="$_weave_block" _wv_swap_marked_block "$REPO_ROOT/CLAUDE.md" \
+                'BEGIN WEAVE CLAUDE\.MD|WEAVE-BLOCK-START' 'END WEAVE CLAUDE\.MD|WEAVE-BLOCK-END'
             echo -e "  ${GREEN}✓${NC} CLAUDE.md (Weave block updated)"
         elif [ "$UPDATE_MODE" = "1" ] || [ "$FORCE_MODE" = "1" ]; then
             # Existing without block + --update/--force: prepend block
-            _existing=$(cat "$REPO_ROOT/CLAUDE.md")
-            { printf '%s\n\n' "$_weave_block"; printf '%s\n' "$_existing"; } > "$REPO_ROOT/CLAUDE.md"
+            WV_AWK_BLOCK="$_weave_block" _wv_prepend_block "$REPO_ROOT/CLAUDE.md"
             echo -e "  ${GREEN}✓${NC} CLAUDE.md (Weave block prepended)"
         else
             echo -e "  ${YELLOW}⊘${NC} CLAUDE.md (exists without Weave block — use --update to prepend)"
@@ -2623,7 +2795,7 @@ SETTINGSEOF
         elif [ "$FORCE_MODE" = "1" ] || [ "$UPDATE_MODE" = "1" ]; then
             if grep -q '# ── BEGIN WEAVE TARGETS ──' "$REPO_ROOT/Makefile"; then
                 # Replace existing weave section, preserve user targets
-                _tmp_mk=$(mktemp)
+                _tmp_mk=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
                 # Keep everything before BEGIN marker
                 sed '/# ── BEGIN WEAVE TARGETS ──/,$d' "$REPO_ROOT/Makefile" > "$_tmp_mk"
                 # Insert new weave section
@@ -2828,7 +3000,7 @@ MCPEOF
         if grep -q '"chat.hooks.enabled"' "$_VSCODE_SETTINGS" 2>/dev/null; then
             # Remove the ghost setting line (and trailing comma if present)
             # not sed -i: BSD sed takes the next argument as a backup suffix (wv-076a98)
-            _vs_tmp=$(mktemp) && sed '/"chat\.hooks\.enabled"/d' "$_VSCODE_SETTINGS" > "$_vs_tmp" \
+            _vs_tmp=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") && sed '/"chat\.hooks\.enabled"/d' "$_VSCODE_SETTINGS" > "$_vs_tmp" \
                 && cat "$_vs_tmp" > "$_VSCODE_SETTINGS"; rm -f "$_vs_tmp"
             # Clean up empty JSON object or trailing commas
             if python3 -c "import json,sys; d=json.load(open('$_VSCODE_SETTINGS')); json.dump(d,open('$_VSCODE_SETTINGS','w'),indent=2)" 2>/dev/null; then
@@ -3010,26 +3182,19 @@ COPILOTEOF
         printf '%s\n' "$_copilot_block" > "$_cop_dst"
         echo -e "  ${GREEN}✓${NC} .github/copilot-instructions.md (created)"
     elif grep -q 'BEGIN WEAVE COPILOT\.MD' "$_cop_dst"; then
-        # Existing with markers: surgical replace using awk (no sed 1,/REGEX/ first-line gotcha)
-        _cop_before=$(awk '/BEGIN WEAVE COPILOT\.MD/{exit} {print}' "$_cop_dst")
-        _cop_after=$(awk '/END WEAVE COPILOT\.MD/{found=1; next} found{print}' "$_cop_dst")
-        {
-            [ -n "$_cop_before" ] && printf '%s\n' "$_cop_before"
-            printf '%s\n' "$_copilot_block"
-            [ -n "$_cop_after" ] && printf '%s\n' "$_cop_after"
-        } > "$_cop_dst"
+        # Existing with markers: swap the block, everything outside it byte for byte
+        WV_AWK_BLOCK="$_copilot_block" _wv_swap_marked_block "$_cop_dst" \
+            'BEGIN WEAVE COPILOT\.MD' 'END WEAVE COPILOT\.MD'
         echo -e "  ${GREEN}✓${NC} .github/copilot-instructions.md (Weave block updated)"
     elif grep -qE 'weave_edit_guard|wv status.*active node|git status.*&&.*wv status' "$_cop_dst" \
          && [ "$UPDATE_MODE" = "1" ]; then
         # Pre-marker Weave stub (Weave workflow fingerprint, no markers yet): add managed markers
         # without discarding possible user customizations mixed into the old unmarked file.
-        _cop_existing=$(cat "$_cop_dst")
-        { printf '%s\n\n' "$_copilot_block"; printf '%s\n' "$_cop_existing"; } > "$_cop_dst"
+        WV_AWK_BLOCK="$_copilot_block" _wv_prepend_block "$_cop_dst"
         echo -e "  ${GREEN}✓${NC} .github/copilot-instructions.md (pre-marker Weave block marked; existing content preserved)"
     elif [ "$UPDATE_MODE" = "1" ] || [ "$FORCE_MODE" = "1" ]; then
         # User-written file without markers + --update/--force: prepend block
-        _cop_existing=$(cat "$_cop_dst")
-        { printf '%s\n\n' "$_copilot_block"; printf '%s\n' "$_cop_existing"; } > "$_cop_dst"
+        WV_AWK_BLOCK="$_copilot_block" _wv_prepend_block "$_cop_dst"
         echo -e "  ${GREEN}✓${NC} .github/copilot-instructions.md (Weave block prepended)"
     else
         echo -e "  ${YELLOW}⊘${NC} .github/copilot-instructions.md (exists without Weave block — use --update to prepend)"
@@ -3332,7 +3497,7 @@ if [ -e "$REPO_ROOT/.weave/gate-provision.declined" ]; then
     rm -f "$REPO_ROOT/.weave/gate-provision.proposed.json"
     echo -e "  ${YELLOW}⊘${NC} gate provisioning: declined by .weave/gate-provision.declined; no proposal written"
 elif [ -f "$_gp_propose" ] && [ ! -e "$REPO_ROOT/.weave/gate-provision.json" ]; then
-    _gp_notes=$(mktemp)
+    _gp_notes=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     if _gp_out=$(python3 -I "$_gp_propose" "$REPO_ROOT" 2>"$_gp_notes") && [ -n "$_gp_out" ]; then
         mkdir -p "$REPO_ROOT/.weave"
         printf '%s\n' "$_gp_out" > "$REPO_ROOT/.weave/gate-provision.proposed.json"
@@ -3343,8 +3508,10 @@ elif [ -f "$_gp_propose" ] && [ ! -e "$REPO_ROOT/.weave/gate-provision.json" ]; 
 fi
 
 # Procedure bodies live in the installed config; this projects the adapter
-# requested by init-repo and, on --update, refreshes every adapter surface the
-# repository already carries, adopting none (wv-82bd03). AGENTS.md stays
+# requested by init-repo and, on --update, refreshes the procedure projection of
+# every adapter surface the repository already carries, adopting none
+# (wv-82bd03). Adapter command entries and hooks are rewritten only by an
+# explicit --agent (wv-451529, ruling wv-2d8b49). AGENTS.md stays
 # user-owned: only a WEAVE PROCEDURES block the file already carries is
 # refreshed, never created (wv-6ef83b).
 if [ -x "$CONFIG_DIR/project-procedures.sh" ]; then
@@ -3386,10 +3553,13 @@ if [ "$UPDATE_MODE" = "1" ]; then
         fi
     fi
 
-    # Warn about unstaged changes from update. Include scripts/hooks/ — the
-    # vendor refresh now seeds/refreshes hook SOURCES there (e.g. a newly added
-    # post-commit-weave.sh), which the old .claude/.github/.vscode glob missed.
-    local_changes=$(cd "$REPO_ROOT" && git diff --name-only 2>/dev/null; git ls-files --others --exclude-standard .claude/ .github/ .vscode/ .weave/patterns/ .weave/guides/ .weave/guides.README.md scripts/hooks/ 2>/dev/null || true)
+    # Warn about the changes this update made and give the command that stages
+    # exactly those (wv-fcca74): the dirty set after the run less the one taken
+    # before it, so .codex/, AGENTS.md, .agents/ and any other surface are
+    # covered, and an operator's own earlier edits are left out. Without the
+    # before snapshot every changed path is named, which stages more, never less.
+    local_changes=$(_ir_dirty_snapshot | { if [ -n "${_IR_DIRTY_BEFORE:-}" ] && [ -f "$_IR_DIRTY_BEFORE" ]; then comm -13 "$_IR_DIRTY_BEFORE" -; else cat; fi; } | cut -f1 | sort -u)
+    [ -z "${_IR_DIRTY_BEFORE:-}" ] || rm -f "$_IR_DIRTY_BEFORE"
     if [ -n "$local_changes" ]; then
         echo ""
         echo -e "${YELLOW}⚠ Unstaged scaffolding changes from update:${NC}"
@@ -3401,9 +3571,8 @@ if [ "$UPDATE_MODE" = "1" ]; then
         echo -e "${YELLOW}  To commit (the Weave pre-commit hook needs an active node):${NC}"
         echo "    wv add \"chore: sync Weave scaffolding\" --standalone --alias=weave-scaffold \\"
         echo "      --status=active --criteria=\"scaffolding synced\" --risks=low"
-        echo "    git add -A .claude/ .github/ .vscode/ .weave/patterns/ .weave/guides/ .weave/guides.README.md scripts/hooks/ .gitignore && git commit -m \"chore(weave): sync scaffolding\""
+        echo "    git add -A --$(printf '%s\n' "$local_changes" | while IFS= read -r f; do printf ' %q' "$f"; done) && git commit -m \"chore(weave): sync scaffolding\""
         echo "    wv done <node-id> --skip-verification        # <node-id> from the wv add line above"
-        echo -e "${YELLOW}  Quick path (no node): WV_SKIP_PRECOMMIT=1 git add -A … && git commit -m '…'${NC}"
     fi
 else
     echo -e "${GREEN}✓ Weave initialized in $REPO_ROOT (agent=$AGENT_LABEL)${NC}"
@@ -3448,24 +3617,48 @@ chmod +x "$INSTALL_DIR/wv-init-repo"
 echo "$INSTALL_DIR/wv-init-repo" >> "$MANIFEST"
 
 # Create wv-update command (re-runs installer)
-# Capture the install source dir at install time so wv-update can find it later
-_WV_SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The source wv-update runs is chosen by an explicit --source=<dir> or by the
+# checkout this install came from, recorded here, never by the paths of the
+# directory it is run in: a consumer's own install.sh is not Weave's
+# (wv-745df4). Under `curl | bash` there is no installer file, so no checkout
+# is recorded and wv-update downloads. Owner ruling 2026-12-03: interim until
+# the development profile (wv-bb6e5d) declares the source.
+_WV_SOURCE_DIR=""
+if [ -f "${BASH_SOURCE[0]:-}" ]; then
+    _WV_SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
 cat > "$INSTALL_DIR/wv-update" << UPDATEEOF
 #!/usr/bin/env bash
-# Re-run the Weave installer to update all components
+# Re-run the Weave installer to update all components.
+# Usage: wv-update [--source=<dir>]
 set -e
-echo "Updating Weave..."
-INSTALL_DIR="$INSTALL_DIR"
-CONFIG_DIR="$CONFIG_DIR"
+INSTALL_DIR=$(printf '%q' "$INSTALL_DIR")
+CONFIG_DIR=$(printf '%q' "$CONFIG_DIR")
+RECORDED_SOURCE=$(printf '%q' "$_WV_SOURCE_DIR")
 
-# Find source: CWD git repo > source repo (baked in at install time) > GitHub download
-REPO_ROOT=\$(git rev-parse --show-toplevel 2>/dev/null || echo "")
-if [ -n "\$REPO_ROOT" ] && [ -f "\$REPO_ROOT/install.sh" ] && [ -f "\$REPO_ROOT/scripts/wv" ]; then
-    cd "\$REPO_ROOT"
+SOURCE=""
+for arg in "\$@"; do
+    case "\$arg" in
+        --source=*) SOURCE="\${arg#--source=}" ;;
+        -h|--help) echo "Usage: wv-update [--source=<dir>]"; exit 0 ;;
+        *) echo "wv-update: unknown argument: \$arg (usage: wv-update [--source=<dir>])" >&2; exit 2 ;;
+    esac
+done
+if [ -n "\$SOURCE" ]; then
+    if [ ! -f "\$SOURCE/install.sh" ] || [ ! -f "\$SOURCE/scripts/wv" ]; then
+        echo "wv-update: --source=\$SOURCE is not a Weave checkout (no install.sh and scripts/wv)" >&2
+        exit 2
+    fi
+fi
+
+echo "Updating Weave..."
+# Source: --source > the checkout this install came from > GitHub download.
+if [ -n "\$SOURCE" ]; then
+    cd "\$SOURCE"
     bash install.sh
-elif [ -f "$_WV_SOURCE_DIR/install.sh" ] && [ -f "$_WV_SOURCE_DIR/scripts/wv" ] && git -C "$_WV_SOURCE_DIR" rev-parse --git-dir &>/dev/null; then
-    # Installed from local git repo — use it as update source
-    cd "$_WV_SOURCE_DIR"
+elif [ -n "\$RECORDED_SOURCE" ] && [ -f "\$RECORDED_SOURCE/install.sh" ] && [ -f "\$RECORDED_SOURCE/scripts/wv" ] \\
+    && git -C "\$RECORDED_SOURCE" rev-parse --git-dir &>/dev/null; then
+    cd "\$RECORDED_SOURCE"
     git pull --ff-only 2>/dev/null || true
     bash install.sh
 else
@@ -3597,7 +3790,7 @@ _install_ast_grep() {
     if command -v curl >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1; then
         echo -e "${CYAN}Downloading ast-grep ${ag_version}...${NC}"
         local tmp_dir
-        tmp_dir=$(mktemp -d)
+        tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
         if curl -fsSL --retry 3 "$ag_url" -o "$tmp_dir/ast-grep.zip" && \
            unzip -tq "$tmp_dir/ast-grep.zip" >/dev/null && \
            unzip -q "$tmp_dir/ast-grep.zip" -d "$tmp_dir" && \
@@ -3705,6 +3898,9 @@ if [ "${action:-install}" = "install" ] && [ "$WITH_MCP" = "0" ] && [ "${NO_MCP_
     echo "  (Use --no-mcp to skip. Use --with-mcp to silence this message.)"
 fi
 
+# check_install_lists reads this file's own lists; take its path before the cd.
+WV_INSTALLER_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+
 # If --local-source given, cd to that directory so relative paths work
 if [ -n "$LOCAL_SOURCE" ]; then
     cd "$LOCAL_SOURCE"
@@ -3713,7 +3909,7 @@ fi
 case "${action:-install}" in
     uninstall)  do_uninstall; exit 0 ;;
     upgrade)    do_upgrade; exit 0 ;;
-    check-deps) check_deps; exit $? ;;
+    check-deps) check_deps; exit "$?" ;;
     help)
         echo "Weave Installer"
         echo ""

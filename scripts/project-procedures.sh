@@ -305,7 +305,7 @@ project_one() {
         CODEX_IDS+=("$id")
         mkdir -p "$OUT/.codex"
         [ -f "$OUT/.codex/weave.json" ] || printf '%s\n' '{"schema":"weave.codex.v1"}' > "$OUT/.codex/weave.json"
-        tmp=$(mktemp)
+        tmp=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
         jq --arg id "$id" --arg description "$description" --arg fallback "$fallback" \
             '.procedures = ((.procedures // []) | map(select(.id != $id)) + [{id:$id,description:$description,fallback:$fallback,managed:true}])' \
             "$OUT/.codex/weave.json" > "$tmp"
@@ -354,6 +354,10 @@ write_copilot_projection() {
     block=$(printf '%s\n' '<!-- BEGIN WEAVE PROCEDURES -->' "${COPILOT_LINES[@]}" '<!-- END WEAVE PROCEDURES -->')
     if [ ! -f "$copilot" ]; then
         printf '%s\n' "$block" > "$copilot"
+    elif grep -q 'BEGIN WEAVE PROCEDURES' "$copilot" && ! grep -q 'END WEAVE PROCEDURES' "$copilot"; then
+        # A begin marker with no end marker: the swap below would drop every
+        # line after it, so the file is left as it is (wv-a2497b, as for AGENTS.md).
+        echo "project-procedures: $copilot has BEGIN WEAVE PROCEDURES with no END marker; left unchanged" >&2
     elif grep -q 'BEGIN WEAVE PROCEDURES' "$copilot"; then
         # Through ENVIRON: BSD awk refuses a newline in a -v value (wv-27b2f5).
         WV_AWK_BLOCK="$block" awk '
@@ -393,7 +397,7 @@ remove_stale_codex_procedures() {
     [ -f "$OUT/.codex/weave.json" ] || return 0
     local active tmp
     active=$(printf '%s\n' "${CODEX_IDS[@]:-}" | jq -R . | jq -s 'map(select(. != ""))')
-    tmp=$(mktemp)
+    tmp=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     jq --argjson active "$active" \
         '.procedures = ((.procedures // []) | map(.id as $pid | select((.managed != true) or (($active | index($pid)) != null))))' \
         "$OUT/.codex/weave.json" > "$tmp"

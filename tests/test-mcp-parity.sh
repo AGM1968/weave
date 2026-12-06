@@ -154,7 +154,7 @@ echo "  MCP-vs-CLI flag parity"
 echo "═══════════════════════════════════════════════════════════════════════════"
 echo ""
 
-TEST_DIR=$(mktemp -d)
+TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'cd /tmp && rm -rf "$TEST_DIR"' EXIT
 SCHEMA="$TEST_DIR/mcp-schema.json"
 
@@ -322,6 +322,54 @@ if [ -n "$query_out" ] && ! printf '%s' "$query_out" | head -1 | grep -qE "^Erro
 else
     fail "tools/call weave_query reads the fixture graph (its node returned, no Error reply)" "output: '${query_out:0:160}'"
 fi
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Value parity — weave_query's order/format enums equal wv query's (wv-f888c5)
+# ═══════════════════════════════════════════════════════════════════════════
+# Flag parity above sees names only; the order enum advertised alpha and
+# priority, which the CLI sorted by recency without a word. The CLI help's
+# Order:/Format: lines list the values cmd_query accepts.
+
+# help_values <label>: the first word of each comma-separated entry on the
+# help line "<label>: a (default), b (note), c", sorted, one per line.
+help_values() {
+    (cd "$FIX" && "${MCP_ENV[@]}" "$WV" query --help 2>&1) \
+        | sed -n "s/^$1: //p" | tr ',' '\n' | awk '{print $1}' | sed '/^$/d' | sort
+}
+# schema_values <schema> <property>: weave_query's enum for it, sorted.
+schema_values() {
+    jq -r --arg p "$2" '.[] | select(.name=="weave_query") | .inputSchema.properties[$p].enum[]?' "$1" | sort
+}
+
+for pair in order:Order format:Format; do
+    prop=${pair%%:*} label=${pair#*:}
+    cli=$(help_values "$label")
+    mcp=$(schema_values "$SCHEMA" "$prop")
+    if [ -n "$cli" ] && [ "$cli" = "$mcp" ]; then
+        pass "weave_query.$prop enum equals wv query's $label values ($(tr '\n' ' ' <<< "$cli"))"
+    else
+        fail "weave_query.$prop enum equals wv query's $label values" "cli: $(tr '\n' ' ' <<< "$cli")| mcp: $(tr '\n' ' ' <<< "$mcp")"
+    fi
+done
+
+# Red: the old enum shape (alpha added) must be flagged.
+DRIFTED="$TEST_DIR/drifted-schema.json"
+jq 'map(if .name == "weave_query" then .inputSchema.properties.order.enum += ["alpha"] else . end)' \
+    "$SCHEMA" > "$DRIFTED"
+if [ "$(help_values Order)" != "$(schema_values "$DRIFTED" order)" ]; then
+    pass "red-test: an order value the CLI does not accept (alpha) is flagged"
+else
+    fail "red-test: an order value the CLI does not accept (alpha) is flagged" "drifted enum compared equal"
+fi
+
+# The CLI refuses what it does not accept, so a drifted caller fails loudly.
+for bad in --order=alpha --format=ids; do
+    if (cd "$FIX" && "${MCP_ENV[@]}" "$WV" query "$bad" >/dev/null 2>&1); then
+        fail "wv query $bad refuses nonzero" "exit 0"
+    else
+        pass "wv query $bad refuses nonzero"
+    fi
+done
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Red-tests — the v1.51.0 weave_unarchive --with-edges bug shape

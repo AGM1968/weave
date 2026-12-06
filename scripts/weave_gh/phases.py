@@ -396,6 +396,11 @@ def select_candidates(
       left its issue open whenever no node was active, because neither branch
       above reached it. The check is an in-memory set lookup, so Phase 1 only
       walks the drifted nodes, never every done node.
+    - ``FAST`` also adds every open (not ``done``) node that Phase 1 would
+      create an issue for (wv-b61cf6): a node added without ``--gh`` and
+      linked to no focus or active node otherwise got its issue only from a
+      full sync. :func:`planned_creations` is the same predicate the creation
+      limit counts, so fast and full mode agree on which nodes need an issue.
     - Order from the input list is preserved so downstream duplicate detection
       keeps deterministic behaviour.
     """
@@ -416,6 +421,9 @@ def select_candidates(
         impacted |= {
             n.id for n in nodes if n.status == "done" and n.gh_issue in open_issues
         }
+
+    unsynced_open = [n for n in nodes if n.status != "done" and n.id not in impacted]
+    impacted |= {n.id for n in planned_creations(unsynced_open, issues or [])}
 
     return [n for n in nodes if n.id in impacted]
 
@@ -1098,7 +1106,8 @@ def sync_github_to_weave(
                 meta["type"] = form_type
             if "priority" in form:
                 # Extract P-number: "P1 (high)" → 1
-                p_match = re.match(r"P(\d)", form["priority"])
+                # P0-P4 only: wv add refuses any other priority (wv-edfa89).
+                p_match = re.match(r"P([0-4])", form["priority"])
                 if p_match:
                     meta["priority"] = int(p_match.group(1))
 

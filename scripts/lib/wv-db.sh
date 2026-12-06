@@ -103,6 +103,22 @@ _db_init_schema_complete() {
     return 1
 }
 
+# db_harden_mode <mode> <path> — tighten a graph file or zone directory that may
+# predate the umask, and say so when that fails (wv-809024). Non-fatal: umask
+# 077 covers anything created now; what a failed chmod (not the owner, a
+# read-only mount) leaves is an older path still readable by other users, and
+# that must not pass without a word. Once per path and mode in a process: wv load
+# hardens the zone and then initialises the database, which hardens it again.
+_WV_HARDEN_WARNED=""
+db_harden_mode() {
+    [ -e "$2" ] || return 0
+    chmod "$1" "$2" 2>/dev/null && return 0
+    case "$_WV_HARDEN_WARNED" in *$'\n'"$1 $2"$'\n'*) return 0 ;; esac
+    _WV_HARDEN_WARNED="${_WV_HARDEN_WARNED:-$'\n'}$1 $2"$'\n'
+    echo "wv: warning: could not set mode $1 on $2; it may be readable by other users" >&2
+    return 0
+}
+
 db_init() {
     # Security: hot zone may be under /dev/shm or /tmp (shared-mount parents).
     # Create 700/600 so other local users cannot read the graph. `umask 077`
@@ -126,7 +142,7 @@ db_init() {
         umask "$prev_umask"
         return 1
     fi
-    chmod 700 "$WV_HOT_ZONE" 2>/dev/null || true
+    db_harden_mode 700 "$WV_HOT_ZONE"
     umask "$prev_umask"
     _wv_fts5_remember  # the probe above ran before the zone existed
     validate_hot_size
@@ -387,7 +403,11 @@ EOF
     # after wv init reported it corrupt or missing (wv-673027).
     db_migrate_fts5_learning
     # Tighten perms on the DB file in case it predates the umask change.
-    [ -f "$WV_DB" ] && chmod 600 "$WV_DB" 2>/dev/null || true
+    db_harden_mode 600 "$WV_DB"
+    # A database created over an empty .weave/ knows its base, the empty graph;
+    # one created over committed state does not until a load (wv-e4f7dc).
+    [ -z "${WEAVE_DIR:-}" ] || ! declare -F wv_load_ack_fresh >/dev/null \
+        || wv_load_ack_fresh "$WV_DB" "$WEAVE_DIR"
 }
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -761,17 +781,17 @@ AND n.rowid NOT IN (SELECT rowid FROM nodes_learning_fts);
 BACKFILL
 }
 
-# Backfill promoted_at on existing finding nodes that predate the bash-level stamp.
-# Pure UPDATE — no triggers (SQLite virtual column + warp trigger interaction crashes).
-# Safe to run repeatedly — WHERE clause filters to nodes that still lack the field.
-db_migrate_finding_promoted_at() {
-    sqlite3 "$WV_DB" <<'BACKFILL' 2>/dev/null || true
-UPDATE nodes
-SET metadata = json_patch(COALESCE(metadata, '{}'),
-      json_object('promoted_at', strftime('%Y-%m-%dT%H:%M:%SZ', 'now')))
-WHERE COALESCE(json_extract(metadata, '$.node_kind'), json_extract(metadata, '$.type')) = 'finding'
-  AND json_extract(metadata, '$.promoted_at') IS NULL;
-BACKFILL
+# wv_finding_promoted_sql [alias] — when a finding was promoted, as SQL: its
+# metadata.promoted_at, else its created_at. Every finding-age reader (stale
+# queries, findings lists, the bootstrap advisory) uses this one expression.
+# The age is derived at read time instead of backfilled: db_ensure used to
+# stamp promoted_at onto every finding lacking it, a durable write made by any
+# command, reads included, after a schema-stamp change (wv-b3e8bd). wv add and
+# wv update still stamp the field when a node is created as, or becomes, a
+# finding.
+wv_finding_promoted_sql() {
+    local n="${1:-n}"
+    printf "COALESCE(json_extract(%s.metadata, '\$.promoted_at'), %s.created_at)" "$n" "$n"
 }
 
 # Migrate to add the test_results verification ledger (P6a/P6b). Per-file rows
@@ -1526,7 +1546,6 @@ db_ensure() {
     db_migrate_quality_exempt
     db_migrate_chunks
     db_migrate_fts5_learning
-    db_migrate_finding_promoted_at
     db_migrate_test_results
     # MUST run last: re-creates nodes_policy_check from the single-source emitter
     # so the authoritative trigger (incl. the test clause) is the final state.
@@ -1687,6 +1706,36 @@ UNION ALL
 SELECT 'source_newer', c.source, c.target, c.type
 FROM cand c JOIN nodes s ON s.id = c.source JOIN nodes t ON t.id = c.target
 WHERE c.type = 'addresses' AND s.created_at < t.created_at
+SQL
+}
+
+# wv_edge_violation_report_sql — every stored edge that breaks an invariant, as
+# (invariant, source, target, type, repair, note), ordered for reading. The one
+# statement of each class's repair (wv-f6dab8), so wv edge-types --broken and
+# wv doctor cannot disagree: the contract file the old doctor message cited
+# does not ship to consumers. note says when the other repair is the right one.
+wv_edge_violation_report_sql() {
+    local unlink="'wv unlink ' || source || ' ' || target || ' --type=' || type"
+    cat <<SQL
+SELECT invariant, source, target, type,
+  CASE invariant
+    WHEN 'target_newer_or_declared' THEN 'wv update ' || source || ' --metadata=''{"superseded_by":"' || target || '"}'''
+    WHEN 'memory_superseded_by' THEN 'wv update ' || source || ' --metadata=''{"superseded_by":"' || target || '"}'''
+    WHEN 'finding_endpoint' THEN ${unlink} || ' && wv link ' || source || ' ' || target || ' --type=relates_to'
+    WHEN 'source_newer' THEN ${unlink} || ' && wv link ' || target || ' ' || source || ' --type=addresses'
+    ELSE ${unlink}
+  END AS repair,
+  CASE invariant
+    WHEN 'no_self_edge' THEN 'a node cannot relate to itself'
+    WHEN 'endpoints_exist' THEN 'an endpoint names no node; wv clean-ghosts removes every such edge'
+    WHEN 'acyclic' THEN 'every edge on the cycle is listed; unlinking one of them breaks it'
+    WHEN 'target_newer_or_declared' THEN 'declares that the older target replaces the source; if it does not, the edge is backwards: unlink it and link ' || target || ' ' || source || ' --type=supersedes'
+    WHEN 'memory_superseded_by' THEN 'a superseded memory names its replacement'
+    WHEN 'finding_endpoint' THEN 'resolves needs a finding at one end; neither is one'
+    WHEN 'source_newer' THEN 'the fix predates the pitfall it addresses, so the edge reads backwards; if the older node really is the fix, link it --type=relates_to instead'
+  END AS note
+FROM ($(wv_edge_violations_sql "SELECT source, target, type FROM edges"))
+ORDER BY type, invariant, source, target
 SQL
 }
 

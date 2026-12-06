@@ -1,0 +1,202 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "competing-plans",
+  "shape": "open-plans-ordering-one-epic",
+  "summary": "Four plans order one epic: one is superseded by a newer ordering decision, three stay open with no relation to it.",
+  "provenance": {
+    "observed": "2026-11-26",
+    "nodes": [
+      "wv-cb68ae",
+      "wv-dddd53",
+      "wv-a2febe",
+      "wv-275ad0",
+      "wv-562ed6",
+      "wv-7feebb"
+    ],
+    "note": "drift case; owner 2026-11-26"
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-26",
+    "basis": "judge panel 180935b26 (docs/findings/judge-queue-labels-s0-2026-11-26) and owner rulings on Q5, Q8",
+    "corrections": [
+      "2026-11-26 correction (wv-d92d61): supersedes ran new->old; contracts/edge-types-v1.json reads old->new, so the edge now runs wv-0d003->wv-0d004 and wv-0d003 declares superseded_by. Labels unchanged.",
+      "2026-11-28 correction (wv-0829fa): plan membership is the node's own implements edge to the epic (owner ruling 2026-11-28), and the live nodes this shape was taken from implement the epic; the four references edges from the decision and the three plans to the epic are now implements. Labels unchanged."
+    ]
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-0d001",
+        "text": "epic: gate latency",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "epic",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-0d002",
+        "text": "task: one gate latency step",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-0d003",
+        "text": "plan: gate latency close-out order",
+        "status": "done",
+        "metadata": {
+          "node_kind": "plan",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "superseded_by": "wv-0d004"
+        }
+      },
+      {
+        "id": "wv-0d004",
+        "text": "decision: post-release order and rulings",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "decision",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-0d005",
+        "text": "plan: test economy sequence",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "plan",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-0d006",
+        "text": "plan: gate latency after the release",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "plan",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-0d007",
+        "text": "plan: builder and consumer gate separation",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "plan",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      }
+    ],
+    "edges": [
+      {
+        "source": "wv-0d002",
+        "target": "wv-0d001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-0d003",
+        "target": "wv-0d004",
+        "type": "supersedes"
+      },
+      {
+        "source": "wv-0d004",
+        "target": "wv-0d001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-0d005",
+        "target": "wv-0d001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-0d006",
+        "target": "wv-0d001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-0d007",
+        "target": "wv-0d001",
+        "type": "implements"
+      }
+    ]
+  },
+  "expected": {
+    "wv-0d001": {
+      "disposition": "container",
+      "work_class": "unknown",
+      "leverage": "container",
+      "reasons": [
+        "container_has_open_children"
+      ]
+    },
+    "wv-0d002": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "leaf"
+    },
+    "wv-0d004": {
+      "disposition": "runnable",
+      "work_class": "decision",
+      "leverage": "leaf",
+      "caveats": [
+        "competing_open_plans"
+      ]
+    },
+    "wv-0d005": {
+      "disposition": "reconcile",
+      "work_class": "unknown",
+      "leverage": "leaf",
+      "reasons": [
+        "competing_open_plans"
+      ]
+    },
+    "wv-0d006": {
+      "disposition": "reconcile",
+      "work_class": "unknown",
+      "leverage": "leaf",
+      "reasons": [
+        "competing_open_plans"
+      ]
+    },
+    "wv-0d007": {
+      "disposition": "reconcile",
+      "work_class": "unknown",
+      "leverage": "leaf",
+      "reasons": [
+        "competing_open_plans"
+      ]
+    }
+  }
+}

@@ -1,0 +1,92 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "invalid-metadata-shape",
+  "shape": "invalid-metadata-shape",
+  "summary": "Two nodes whose metadata breaks the node field registry (a risk level outside the enum, a claim that is not a string) beside a well-shaped node.",
+  "provenance": {
+    "observed": "2026-11-26",
+    "nodes": [
+      "wv-a40b5a"
+    ],
+    "note": "invalid_metadata_shape had no fixture; the authority is the node field registry (risk_level enum, claimed_by string or null). Added under wv-acfa1e for owner review."
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-26",
+    "basis": "owner review 2026-11-26 (wv-acfa1e): labels accepted as proposed; open questions answered as proposed: only invalid_metadata_shape, since no actor can be compared with a non-string claim."
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-12001",
+        "text": "task: widen the retry window",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "risk_level": "severe"
+        }
+      },
+      {
+        "id": "wv-12002",
+        "text": "task: trim the log prefix",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "claimed_by": 7
+        }
+      },
+      {
+        "id": "wv-12003",
+        "text": "task: rename the cache flag",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "risk_level": "low"
+        }
+      }
+    ],
+    "edges": []
+  },
+  "expected": {
+    "wv-12001": {
+      "disposition": "reconcile",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "reasons": [
+        "invalid_metadata_shape"
+      ]
+    },
+    "wv-12002": {
+      "disposition": "reconcile",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "reasons": [
+        "invalid_metadata_shape"
+      ]
+    },
+    "wv-12003": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan"
+    }
+  }
+}

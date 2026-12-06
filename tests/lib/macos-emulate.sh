@@ -14,7 +14,9 @@
 #   - tools macOS does not have: they are absent from PATH, so `command -v`
 #     fails as it does on a Mac (not stubbed: a stub would make a probe pass);
 #   - the path model: TMPDIR reaches its directory through a symlink and ends
-#     in a slash, as /var/folders/... reaches /private/var/folders/...;
+#     in a slash, as /var/folders/... reaches /private/var/folders/...; that
+#     starting TMPDIR is the per-user temp directory, which bare mktemp and
+#     mktemp -t use whatever TMPDIR later says (wv-916f3c);
 #   - the platform: every non-interactive bash sees OSTYPE=darwin25 (through
 #     BASH_ENV, sourced after bash sets OSTYPE itself) and uname says Darwin,
 #     so code that branches on the platform takes its macOS branch.
@@ -93,5 +95,6 @@ export BASH_ENV="$ROOT_DIR/bash_env"
 export WV_BSD_SHIM_REAL="$REAL"
 export PATH="$BIN"
 export TMPDIR="$ROOT_DIR/var/folders/wv/T/"
+export WV_BSD_SHIM_DARWIN_TEMP="$TMPDIR"  # _CS_DARWIN_USER_TEMP_DIR, for the mktemp stand-in
 export WV_MACOS_EMULATE=1
 "$@"

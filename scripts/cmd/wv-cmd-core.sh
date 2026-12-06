@@ -251,49 +251,27 @@ _add_dedup_check() {
     local text="$1"
     local duplicate_hint="${2:-Use --force to create anyway}"
     local bypass="${3:-}"
-    db_ensure
+    wv_require_graph || return 1
     # Similar open nodes by IDF-weighted word overlap (wv-c2d02a): the share of
     # the new text's rare-word weight that an open node also contains, flagged
-    # at 0.45. The previous rule ANDed the first five words longer than four
-    # characters in one FTS5 MATCH, so a rewording that changed one of them was
-    # never caught. On the graph's own history (11 real duplicate pairs, 80
-    # distinct open nodes) this catches 6/11 where that caught 5/11 - all five
-    # included - and wrongly flags 8/80 where that flagged 19/80. Weights count
-    # the new text as a document, as the measurement did; texts with fewer than
-    # two long words are not compared, and a match needs two shared long words.
-    # Prints id|text|status, best first.
-    local similar=""
-    similar=$(python3 - "$WV_DB" "$text" <<'PY' 2>/dev/null || true
-import math, re, sqlite3, sys
-db_path, new_text = sys.argv[1], sys.argv[2]
-words = lambda t: {w.lower() for w in re.split(r"[^0-9A-Za-z]+", t or "") if len(w) > 4}
-new = words(new_text)
-if len(new) < 2:
-    sys.exit(0)
-rows = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True).execute(
-    "SELECT id, text, status FROM nodes").fetchall()
-df = {}
-for _, text, _ in rows:
-    for w in words(text):
-        df[w] = df.get(w, 0) + 1
-n_docs = len(rows) + 1
-idf = {w: math.log(n_docs / (1 + df.get(w, 0) + 1)) for w in new}
-total = sum(idf.values()) or 1.0
-scored = []
-for node_id, text, status in rows:
-    if status == "done":
-        continue
-    shared = new & words(text)
-    score = sum(idf[w] for w in shared) / total
-    # Two shared long words at least: in a small graph every word weighs about
-    # the same, so one common word ("active") scored 0.5 between distinct
-    # nodes. On the graph's history this guard changes neither number above.
-    if score >= 0.45 and len(shared) >= 2:
-        scored.append((score, node_id, text, status))
-for _, node_id, text, status in sorted(scored, reverse=True)[:3]:
-    print(f"{node_id}|{' '.join(text.split())}|{status}")
-PY
-)
+    # at 0.45 with two shared long words. The scorer is scripts/lib/wv-overlap.py
+    # (wv-46f300), which the queue's overlap provider also calls, so the rule has
+    # one copy. On the graph's own history (11 real duplicate pairs, 80 distinct
+    # open nodes) it catches 6/11 where the earlier FTS5 rule caught 5/11, and
+    # wrongly flags 8/80 where that flagged 19/80. Prints id|text|status, best
+    # first. A scorer that fails is reported, never read as "no duplicate".
+    local similar="" overlap_rc=0
+    similar=$(python3 -I "$WV_LIB_DIR/lib/wv-overlap.py" similar "$WV_DB" "$text") || overlap_rc=$?
+    if [ "$overlap_rc" != 0 ]; then
+        if [ -n "$bypass" ]; then
+            wv_policy_verdict add_duplicate_check allow unknown "$bypass" "duplicate check could not run"
+            return 0
+        fi
+        wv_policy_verdict add_duplicate_check deny unknown "" "duplicate check could not run"
+        echo -e "${RED}✗ The duplicate check could not run (wv-overlap.py exited $overlap_rc); nothing was created.${NC}" >&2
+        echo -e "${YELLOW}  ${duplicate_hint}${NC}" >&2
+        return 1
+    fi
     if [ -n "$similar" ] && [ -n "$bypass" ]; then
         wv_policy_verdict add_duplicate_check allow unknown "$bypass" "similar open node exists"
         return 0
@@ -575,7 +553,7 @@ cmd_add() {
     # Validate parent if provided
     if [ -n "$parent" ]; then
         validate_id "$parent" || return 1
-        db_ensure
+        wv_require_graph || return 1
         local parent_exists
         parent_exists=$(db_query "SELECT COUNT(*) FROM nodes WHERE id='$(sql_escape "$parent")';" 2>/dev/null)
         if [ "$parent_exists" = "0" ]; then
@@ -591,7 +569,9 @@ cmd_add() {
     fi
     validate_metadata_object "$metadata" "--metadata" || return 1
     validate_metadata_risk_level "$metadata" "--metadata" || return 1
+    validate_metadata_hints "$metadata" "--metadata" || return 1
     validate_metadata_canonical_numbers "$metadata" "--metadata" || return 1
+    metadata=$(wv_priority_patch_metadata "$metadata" "--metadata") || return 1
     # Every node is created with a kind (wv-f7dfd3), stored as node_kind and
     # mirrored to type; the orphan check below reads it.
     metadata=$(wv_kind_create_metadata "$metadata" "$text" "$kind_flag" "--metadata") || return 1
@@ -1391,11 +1371,11 @@ _memory_import_claude_dir() {
         echo -e "${RED}Error: Claude memory import path not found: $path${NC}" >&2
         return 1
     fi
-    db_ensure
+    wv_require_graph || return 1
     db_migrate_fts5 2>/dev/null || true
 
     local acc file parts text id hash metadata text_sql metadata_sql earlier reshaped
-    acc=$(mktemp -d) || return 1
+    acc=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || return 1
     : > "$acc/imported"; : > "$acc/skipped"; : > "$acc/superseded"; : > "$acc/refused"
     while IFS= read -r file; do
         [ -f "$file" ] || continue
@@ -1464,7 +1444,7 @@ _memory_import_claude_dir() {
 
 _memory_import_codex() {
     local path="$1" repo_root="$2" format="$3"
-    db_ensure
+    wv_require_graph || return 1
     db_migrate_fts5 2>/dev/null || true
 
     local observations
@@ -1474,7 +1454,7 @@ _memory_import_codex() {
     fi
 
     local acc obs text source_path source_session hash id metadata text_sql metadata_sql earlier
-    acc=$(mktemp -d) || return 1
+    acc=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || return 1
     : > "$acc/imported"; : > "$acc/skipped"; : > "$acc/superseded"; : > "$acc/refused"
     while IFS= read -r obs; do
         [ -n "$obs" ] || continue
@@ -1865,7 +1845,7 @@ cmd_remember() {
         source_agent=$(_memory_operating_agent)
     fi
 
-    db_ensure
+    wv_require_graph || return 1
     db_migrate_fts5 2>/dev/null || true
 
     # --supersedes=<id> (wv-ffaf3e): a changed claim is a new memory, never an
@@ -1992,7 +1972,7 @@ _memory_review_command() {
         esac
         shift
     done
-    db_ensure
+    wv_require_graph || return 1
 
     if [ "$apply" = true ]; then
         if [ -n "$id$verdict$reason$target$exposure" ]; then
@@ -2081,7 +2061,7 @@ _memory_review_command() {
 # _memory_review_apply <dry-run true|false> <format>
 _memory_review_apply() {
     local dry="$1" format="$2" acc row cid verdict reason target now status merge_from why
-    acc=$(mktemp -d) || return 1
+    acc=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || return 1
     : > "$acc/results"
     now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     local rows=()
@@ -2192,7 +2172,7 @@ _memory_crystallize_command() {
         esac
         shift
     done
-    db_ensure
+    wv_require_graph || return 1
     db_migrate_fts5 2>/dev/null || true
 
     local candidates report='[]'
@@ -3041,10 +3021,12 @@ _done_read_option_file() {
 
     if [ -z "$file_path" ]; then
         echo -e "${RED}Error: $flag_name requires a file path${NC}" >&2
+        wv_call_reason invalid_argument
         return 1
     fi
     if [ ! -r "$file_path" ]; then
         echo -e "${RED}Error: cannot read $flag_name file: $file_path${NC}" >&2
+        wv_call_reason invalid_argument
         return 1
     fi
 
@@ -3224,19 +3206,20 @@ _done_store_learning() {
         --arg pitfall "$explicit_pitfall" '
         ($l | until(test("\\|\\s*\\|") | not; gsub("\\|\\s*\\|"; "|"))) as $norm |
         (if ($norm | test("^(decision|pattern|pitfall):")) then
+          # wv-95f922: a repeated marker appends (joined with " | ") instead of
+          # replacing the earlier segment, and an unmarked segment continues
+          # the marker that precedes it, not whichever field happens to be set.
           ($norm | split(" | ") | map(select(length > 0) | gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | reduce .[] as $seg (
             {};
-            if ($seg | test("^decision:")) then .decision = ($seg | sub("^decision:\\s*"; ""))
-            elif ($seg | test("^pattern:")) then .pattern = ($seg | sub("^pattern:\\s*"; ""))
-            elif ($seg | test("^pitfall:")) then .pitfall = ($seg | sub("^pitfall:\\s*"; ""))
-            else
-              if .pitfall then .pitfall = .pitfall + " | " + $seg
-              elif .pattern then .pattern = .pattern + " | " + $seg
-              elif .decision then .decision = .decision + " | " + $seg
-              else .
-              end
+            if ($seg | test("^(decision|pattern|pitfall):")) then
+              ($seg | split(":") | .[0]) as $k |
+              ($seg | sub("^[a-z]+:\\s*"; "")) as $v |
+              .[$k] = (if .[$k] then .[$k] + " | " + $v else $v end) | .__last = $k
+            elif .__last then
+              .__last as $k | .[$k] = .[$k] + " | " + $seg
+            else .
             end
-          )) as $parsed |
+          ) | del(.__last)) as $parsed |
           . + ($parsed | to_entries | map(select(.value != null and .value != "")) | from_entries)
         else
           . + {learning: $raw}
@@ -3472,6 +3455,7 @@ _done_policy_race_seam() {
     fi
     if [ "$WV_TEST_POLICY_RACE" != "1" ]; then
         echo -e "${RED}Error: WV_TEST_POLICY_RACE='${WV_TEST_POLICY_RACE}' is not a recognised value (1)${NC}" >&2
+        wv_call_reason invalid_argument
         return 1
     fi
     [ "$1" = "apply" ] || return 0
@@ -3704,6 +3688,7 @@ _done_refuse_staged_work() {
         echo "  To close anyway: wv done $id --force"
         echo "  A node already closed over staged work is restored with: wv work <id> --reopen"
     } >&2
+    wv_call_reason policy_denied
     return 1
 }
 
@@ -3749,7 +3734,7 @@ _done_check_node() {
     local exists
     exists=$(db_query "SELECT COUNT(*) FROM nodes WHERE id='$id';")
     if [ "$exists" = "0" ]; then
-        wv_policy_refusal input_validation "close names a node that does not exist"
+        wv_policy_refusal input_validation "close names a node that does not exist" not_found
         echo -e "${RED}Error: node $id not found${NC}" >&2
         return 1
     fi
@@ -3760,7 +3745,7 @@ _done_check_node() {
         return 1
     fi
     if [ "$completion_files_set" = "1" ] && [ "$node_status" != "active" ]; then
-        wv_policy_refusal input_validation "--completion-files on a node that is not active"
+        wv_policy_refusal input_validation "--completion-files on a node that is not active" invalid_argument
         echo -e "${RED}Error: --completion-files requires an active node (current: $node_status)${NC}" >&2
         return 1
     fi
@@ -3781,7 +3766,7 @@ _done_build_scope() {
             if [ -z "$scope_path" ] || [[ "$scope_path" = /* ]] || [[ "$scope_path" = ./* ]] ||
                [[ "$scope_path" = */ ]] || [[ "$scope_path" = *//* ]] ||
                [[ "/$scope_path/" = */./* ]] || [[ "/$scope_path/" = */../* ]]; then
-                wv_policy_refusal input_validation "--completion-files path is not normalized and repo-relative"
+                wv_policy_refusal input_validation "--completion-files path is not normalized and repo-relative" invalid_argument
                 echo -e "${RED}Error: --completion-files requires nonempty normalized repo-relative paths (invalid: '$scope_path')${NC}" >&2
                 return 1
             fi
@@ -3794,7 +3779,7 @@ _done_build_scope() {
             fi
             scope_json=$(jq -c --arg p "$scope_path" '. + [$p] | unique' <<< "$scope_json")
         done
-        [ "$(jq 'length' <<< "$scope_json")" -gt 0 ] || { echo -e "${RED}Error: --completion-files cannot be empty${NC}" >&2; return 1; }
+        [ "$(jq 'length' <<< "$scope_json")" -gt 0 ] || { echo -e "${RED}Error: --completion-files cannot be empty${NC}" >&2; wv_call_reason invalid_argument; return 1; }
         scope_object=$(jq -cn --slurpfile files <(printf '%s' "$scope_json") --arg set_at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" --arg attempt_id "$(wv_now ns)-$$-$RANDOM" '{files:$files[0],set_at:$set_at,attempt_id:$attempt_id}')
         scope_esc=$(sql_escape "$scope_object")
     fi
@@ -4113,6 +4098,7 @@ cmd_done() {
 
     if [ -z "$id" ]; then
         echo -e "${RED}Error: node ID required${NC}" >&2
+        wv_call_reason invalid_argument
         return 1
     fi
 
@@ -4382,37 +4368,19 @@ USAGE
             args+=("--metadata=$val")
         fi
 
-        # Handle remove-keys array
-        local remove_keys removal_failed=0
+        # remove-keys go through cmd_update with the other fields, so one item
+        # is one validated UPDATE (wv-bc5b55). A direct SQL removal here ran
+        # before the other fields, leaving it written when they then failed.
+        local remove_keys
         remove_keys=$(echo "$item" | jq -r '.["remove-keys"]? // empty | .[]?' 2>/dev/null)
         if [ -n "$remove_keys" ]; then
             while IFS= read -r key; do
-                if ! validate_metadata_key "$key"; then
-                    removal_failed=1
-                    break
-                fi
-                case "$key" in
-                    node_kind|type)
-                        echo -e "${RED}Error: the node kind cannot be removed; use --kind=<kind> to change it${NC}" >&2
-                        removal_failed=1
-                        break ;;
-                esac
-                # Direct SQL remove (cmd_update --remove-key returns early after first key)
-                if ! db_query "UPDATE nodes SET metadata = json_remove(metadata, '\$.${key}'), updated_at=CURRENT_TIMESTAMP WHERE id='$item_id';"; then
-                    removal_failed=1
-                    break
-                fi
+                args+=("--remove-key=$key")
             done <<< "$remove_keys"
         fi
-        if [ "$removal_failed" -ne 0 ]; then
-            echo -e "${RED}Failed to update $item_id${NC}" >&2
-            failed=$((failed + 1))
-            continue
-        fi
 
-        # Apply the update if there are fields beyond just id and remove-keys
         local field_count
-        field_count=$(echo "$item" | jq 'del(.id, .["remove-keys"]) | length')
+        field_count=$(echo "$item" | jq 'del(.id) | length')
         if [ "$field_count" -gt 0 ]; then
             if cmd_update "${args[@]}" 2>/dev/null; then
                 ((updated++)) || true
@@ -4420,9 +4388,6 @@ USAGE
                 echo -e "${RED}Failed to update $item_id${NC}" >&2
                 ((failed++)) || true
             fi
-        elif [ -n "$remove_keys" ]; then
-            echo -e "${GREEN}✓${NC} Updated: $item_id (removed keys)"
-            ((updated++)) || true
         fi
     done
 
@@ -4643,6 +4608,26 @@ cmd_work() {
     else
         wv_policy_verdict reopen_requires_explicit_intent allow no "" "not a done node"
     fi
+
+    # A claimed node becomes the primary, and the edit guard refuses every
+    # command under a blocked primary, including the wv done that would clear
+    # its blocker (wv-627ba0). Refuse the claim instead and name the blockers.
+    local _open_blockers
+    _open_blockers=$(db_query "SELECT e.source || ': ' || substr(n.text, 1, 100) FROM edges e
+        JOIN nodes n ON n.id = e.source
+        WHERE e.target='$id' AND e.type='blocks' AND n.status != 'done' ORDER BY e.source;") || {
+        _work_claim_failed "$id" "$format" "its blockers could not be read"
+        return 1
+    }
+    if [ -n "$_open_blockers" ]; then
+        wv_policy_verdict active_node_not_blocked deny yes "" "the node has an open blocker"
+        echo -e "${RED}Error: $id is blocked; refusing to claim it${NC}" >&2
+        echo "Open blockers:" >&2
+        printf '%s\n' "$_open_blockers" | sed 's/^/  - /' >&2
+        echo -e "${YELLOW}  Claim a blocker instead (wv work <blocker-id>), or remove the edge if it no longer applies: wv unlink <blocker-id> $id --type=blocks${NC}" >&2
+        return 1
+    fi
+    wv_policy_verdict active_node_not_blocked allow no "" "no open blocker"
 
     # Resolve agent identity (strip quotes for SQL safety). A claim is an
     # ownership change: an unverifiable session identity is refused here rather
@@ -4873,57 +4858,35 @@ cmd_ready() {
     local agent_id
     agent_id="$(sql_escape "$(resolve_agent_id)")"
 
-    # Validate subtree epic and build recursive CTE (walks implements edges downward)
+    # Validate subtree epic and build recursive CTE (walks implements edges
+    # downward; wv_subtree_cte is the one definition wv queue reads too)
     local subtree_cte="" subtree_join=""
     if [ -n "$subtree_id" ]; then
-        subtree_id="$(sql_escape "$subtree_id")"
         local epic_exists
-        epic_exists=$(db_query "SELECT COUNT(*) FROM nodes WHERE id='$subtree_id';" 2>/dev/null || echo "0")
-        if [ "$epic_exists" = "0" ]; then
+        # A failed read is not a missing node: say which one happened.
+        epic_exists=$(db_query "SELECT COUNT(*) FROM nodes WHERE id='$(sql_escape "$subtree_id")';") || {
+            echo -e "${RED}Error: the graph could not be read; subtree $subtree_id unresolved${NC}" >&2
+            return 1
+        }
+        if [ "$epic_exists" != "1" ]; then
             echo -e "${RED}Error: node $subtree_id not found${NC}" >&2
             return 1
         fi
-        subtree_cte="WITH RECURSIVE _subtree(id) AS (
-            SELECT '$subtree_id'
-            UNION
-            SELECT e.source FROM edges e
-            JOIN _subtree s ON e.target = s.id
-            WHERE e.type = 'implements'
-        )"
+        subtree_cte=$(wv_subtree_cte "$subtree_id")
         subtree_join="JOIN _subtree st ON n.id = st.id"
     fi
 
-    # Ready = todo status AND not a special non-work node (surfaced separately) AND
-    # not blocked by the UNIFIED signal (status/deferral/edge). wv_blocking_reason
-    # is the single source shared with cmd_context so a metadata-deferred node cannot
-    # look ready here while the runtime sees it blocked — or vice versa (wv-f752a5).
-    # Reserved nodes are not ready work. A reservation says "this node is the
-    # measured task for a counted capture; fixing it as ordinary work consumes
-    # the slot" -- and until now that lived only as prose in metadata that
-    # nothing read, while the node sat in ready looking like an easy win. That
-    # is exactly how wv-5850d4 was consumed on 2026-08-17 (wv-0060db).
-    # --all still shows them, so the reservation hides work without losing it.
-    local reserved_pred="COALESCE(json_extract(n.metadata, '\$.e5_reserved'), json_extract(n.metadata, '\$.reserved'), 0) IN (1, 'true')"
-    local ready_where="
-        n.status = 'todo'
-        AND COALESCE($(wv_kind_sql n), '') NOT IN ('finding', 'memory')
-        AND ($(wv_blocking_reason n)) IS NULL
-    "
-    local reserved_filter=""
-    if [ "$show_all" = false ]; then
-        reserved_filter=" AND NOT ($reserved_pred)"
-    fi
-    ready_where="$ready_where $reserved_filter"
-
-    # Default: hide nodes claimed by other agents; --all shows everything
-    local claim_filter=""
-    if [ "$show_all" = false ]; then
-        claim_filter="AND (json_extract(n.metadata, '$.claimed_by') IS NULL
-                          OR json_extract(n.metadata, '$.claimed_by') = '$agent_id')"
-    fi
+    # Ready = todo, ready work (findings and memories are surfaced separately),
+    # unblocked under the unified signal (wv_blocking_reason, wv-f752a5), and,
+    # without --all, neither reserved for a counted capture (wv-0060db: wv-5850d4
+    # was consumed as ordinary work on 2026-08-17) nor claimed by another session.
+    # The predicates live in wv-ready-facts.sh (wv-2927bb), the single source that
+    # wv_ready_facts_json also reads, so the facts cannot drift from this list.
+    local ready_where
+    ready_where=$(wv_ready_where n "$agent_id" "$show_all")
 
     if [ "$count_only" = true ]; then
-        db_query "$subtree_cte SELECT COUNT(*) FROM nodes n $subtree_join WHERE $ready_where $claim_filter;"
+        db_query "$subtree_cte SELECT COUNT(*) FROM nodes n $subtree_join WHERE $ready_where;"
         return
     fi
 
@@ -4932,14 +4895,11 @@ cmd_ready() {
     # Falls back to default ordering when ring is empty or unreadable.
     local _rel_expr="0"
     local _rel_order="n.created_at ASC, n.id ASC"
-    local _ring_file
-    local _repo_root _repo_hash
-    _repo_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
-    _repo_hash=$(echo "$_repo_root" | md5sum 2>/dev/null | cut -c1-8 || echo "default")
-    [ -z "$_repo_hash" ] && _repo_hash="default"
+    local _ring_file="" _ring_dir="${WV_TOUCHED_DIR:-${WV_HOT_ZONE:-}}"
     # The writer (wv-post-tool-use.sh) uses the resolved hot zone; a fixed
-    # /dev/shm path missed it whenever placement chose the /tmp zone (wv-b831e3).
-    _ring_file="${WV_TOUCHED_DIR:-${WV_HOT_ZONE:-/dev/shm/weave/${_repo_hash}}}/recent-edits.txt"
+    # /dev/shm path missed it whenever placement chose the /tmp zone (wv-b831e3),
+    # and names no zone at all on macOS. No resolved zone, no ring (wv-f0666b).
+    [ -n "$_ring_dir" ] && _ring_file="$_ring_dir/recent-edits.txt"
     if [ -f "$_ring_file" ]; then
         local _items=() _line _esc
         while IFS= read -r _line; do
@@ -4966,7 +4926,7 @@ cmd_ready() {
 
     if [ "$format" = "json-v2" ]; then
         local results
-        results=$(db_query_json_v2 "$subtree_cte SELECT n.id, n.text, n.status, n.metadata FROM nodes n $subtree_join WHERE $ready_where $claim_filter ORDER BY $_rel_order;")
+        results=$(db_query_json_v2 "$subtree_cte SELECT n.id, n.text, n.status, n.metadata FROM nodes n $subtree_join WHERE $ready_where ORDER BY $_rel_order;")
         [ -z "$results" ] && results="[]"
         if [ "$with_impact" = true ]; then
             results=$(_ready_enrich_impact "$results")
@@ -4974,7 +4934,7 @@ cmd_ready() {
         echo "$results"
     elif [ "$format" = "json" ]; then
         local results
-        results=$(db_query_json "$subtree_cte SELECT n.id, n.text, n.status, n.metadata FROM nodes n $subtree_join WHERE $ready_where $claim_filter ORDER BY $_rel_order;")
+        results=$(db_query_json "$subtree_cte SELECT n.id, n.text, n.status, n.metadata FROM nodes n $subtree_join WHERE $ready_where ORDER BY $_rel_order;")
         [ -z "$results" ] && results="[]"
         if [ "$with_impact" = true ]; then
             results=$(_ready_enrich_impact "$results")
@@ -4985,8 +4945,8 @@ cmd_ready() {
         # instead of silently capping at LIMIT 5 (bootstrap/discover mode) — keeps the
         # printed rows honest against bootstrap/--count, which always report the full set.
         local _ready_total
-        _ready_total=$(db_query "$subtree_cte SELECT COUNT(*) FROM nodes n $subtree_join WHERE $ready_where $claim_filter;" 2>/dev/null || echo "0")
-        db_query "$subtree_cte SELECT n.id, n.text, json_extract(n.metadata, '$.claimed_by'), $_rel_expr AS rel FROM nodes n $subtree_join WHERE $ready_where $claim_filter ORDER BY $_rel_order $_mode_limit;" \
+        _ready_total=$(db_query "$subtree_cte SELECT COUNT(*) FROM nodes n $subtree_join WHERE $ready_where;" 2>/dev/null || echo "0")
+        db_query "$subtree_cte SELECT n.id, n.text, json_extract(n.metadata, '$.claimed_by'), $_rel_expr AS rel FROM nodes n $subtree_join WHERE $ready_where ORDER BY $_rel_order $_mode_limit;" \
         | while IFS='|' read -r id text claimed_by rel; do
             local rel_marker=""
             if [ -n "$rel" ] && [ "$rel" -gt 0 ] 2>/dev/null; then
@@ -5021,7 +4981,7 @@ cmd_ready() {
         # the count does not match --all.
         if [ "$show_all" = false ]; then
             local _reserved_n
-            _reserved_n=$(db_query "$subtree_cte SELECT COUNT(*) FROM nodes n $subtree_join WHERE n.status='todo' AND ($reserved_pred);" 2>/dev/null || echo "0")
+            _reserved_n=$(db_query "$subtree_cte SELECT COUNT(*) FROM nodes n $subtree_join WHERE n.status='todo' AND ($(wv_ready_pred_reserved n));" 2>/dev/null || echo "0")
             if [ "${_reserved_n:-0}" -gt 0 ] 2>/dev/null; then
                 echo -e "${DIM}  ${_reserved_n} reserved node(s) hidden (counted-capture slots; 'wv ready --all' to see them)${NC}"
             fi
@@ -5400,7 +5360,7 @@ _node_snapshot_line() {
 # _node_close_time <id> <created_at> — when the node last closed, derived from
 # the committed graph rather than stored a second time (wv-90036a). No row
 # records a close: updated_at moves on any later edit, and the delta log is
-# netted per sync and deleted by wv compact. Git keeps every committed
+# netted per sync and retired by wv compact --pre-cutover. Git keeps every committed
 # .weave/nodes.jsonl, so the newest commit whose snapshot shows the node done
 # while its parent's does not is the close; the node's updated_at in that
 # snapshot is the close transaction's own timestamp unless an edit followed it
@@ -5540,6 +5500,7 @@ cmd_show() {
     
     if [ -z "$id" ]; then
         echo -e "${RED}Error: node ID required${NC}" >&2
+        wv_call_reason invalid_argument
         return 1
     fi
 
@@ -5551,7 +5512,29 @@ cmd_show() {
     # Check if node exists
     local exists=$(db_query "SELECT 1 FROM nodes WHERE id='$id';")
     if [ -z "$exists" ]; then
+        # A tombstoned id was pruned or deleted (wv-9aba8b). Pruned means evicted
+        # to the cold tier, .weave/archive/, which travels with the graph: name
+        # it and how to restore it. With no archive row the content is not in
+        # this graph: name the replica that removed it. Still exit 1, as for any
+        # id the live graph does not hold.
+        local _tomb_by _arch_row
+        _tomb_by=$(db_query "SELECT lineage_actor FROM tombstones WHERE kind='node' AND id='$id';" 2>/dev/null)
+        if [ -n "$(db_query "SELECT 1 FROM tombstones WHERE kind='node' AND id='$id';" 2>/dev/null)" ]; then
+            # Read file by file; an archive row that does not parse names
+            # file:line here and the id reads as not in the archive (wv-63bc5f).
+            _arch_row=$(_wv_archive_latest "${WEAVE_DIR:-.weave}/archive" "$id") || _arch_row=""
+            if [ -n "$_arch_row" ]; then
+                echo -e "${YELLOW}Node '$id' is not in the live graph: removed by ${_tomb_by:-an unknown replica} (pruned or deleted), held in the archive (.weave/archive/).${NC}" >&2
+                jq -r '"  \(.text // "")\n  status: \(.status // "?")   edges archived: \(.edges // [] | length)"' <<< "$_arch_row" >&2
+                echo "  Restore it with: wv unarchive $id --with-edges" >&2
+            else
+                echo -e "${RED}Error: node '$id' was removed by ${_tomb_by:-an unknown replica} and its content is not in this graph's archive: deleted, or pruned on a clone whose archive has not arrived here.${NC}" >&2
+            fi
+            wv_call_reason not_found
+            return 1
+        fi
         echo -e "${RED}Error: node '$id' not found${NC}" >&2
+        wv_call_reason not_found
         return 1
     fi
 
@@ -5565,7 +5548,7 @@ cmd_show() {
             # The actors object grows with every operation on the node, so it
             # travels by file, not argv (MAX_ARG_STRLEN; test-argjson-payload).
             local _af
-            _af=$(mktemp) || return 1
+            _af=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || return 1
             _show_actors_json "$id" > "$_af"
             _result=$(jq -c --slurpfile a "$_af" 'map(. + {actors: $a[0]})' <<< "$_result")
             rm -f "$_af"
@@ -5579,7 +5562,7 @@ cmd_show() {
         if [ "$actors" = true ]; then
             # Unbounded (one event per operation): by file, not argv.
             local _af
-            _af=$(mktemp) || return 1
+            _af=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || return 1
             _show_actors_json "$id" > "$_af"
             if [ "$close_time" = true ]; then
                 db_query_json "$query" | jq -c --argjson c "$(_show_close_json "$id")" --slurpfile a "$_af" \
@@ -5595,7 +5578,7 @@ cmd_show() {
         fi
     else
         # Use unit separator — node text can contain '|'
-        db_ensure
+        wv_require_graph || return 1
         sqlite3 -batch -cmd ".timeout 5000" -separator $'\x1f' "$WV_DB" "$query" | while IFS=$'\x1f' read -r id text status metadata created updated node_alias; do
             echo -e "${CYAN}ID:${NC}       $id"
             [ -n "$node_alias" ] && echo -e "${CYAN}Alias:${NC}    $node_alias"
@@ -5920,7 +5903,7 @@ an error, and nothing is written):
   --metadata=<json>, --metadata <json>      Merge JSON into metadata
   --metadata-file=<path>, --metadata-file <path>
                                             Read metadata JSON from file ('-' reads stdin)
-  --remove-key=<key>, --remove-key <key>    Remove one metadata key
+  --remove-key=<key>, --remove-key <key>    Remove a metadata key (repeatable; applies with the other flags)
   --echo                                    Print the updated node as JSON
 
 Examples:
@@ -5980,6 +5963,7 @@ validate_update_metadata_json() {
     validate_metadata_object "$metadata_payload" "$metadata_source" || return 1
 
     validate_metadata_risk_level "$metadata_payload" "$metadata_source" || return 1
+    validate_metadata_hints "$metadata_payload" "$metadata_source" || return 1
     validate_metadata_canonical_numbers "$metadata_payload" "$metadata_source" || return 1
 
     # Write-time enum guard: reject an explicitly-set off-enum finding.violation_type.
@@ -6023,6 +6007,7 @@ cmd_update() {
     local echo_mode=false
     local metadata_supplied=false
     local metadata_patch="" kind_flag=""
+    local -a remove_keys=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --help|-h)
@@ -6139,20 +6124,11 @@ cmd_update() {
                         echo -e "${RED}Error: the node kind cannot be removed; use --kind=<kind> to change it${NC}" >&2
                         return 1 ;;
                 esac
-                # Use json_remove to atomically remove a single metadata key
-                if ! db_query "UPDATE nodes SET metadata = json_remove(metadata, '\$.${remove_key}'), updated_at=CURRENT_TIMESTAMP WHERE id='$id';"; then
-                    echo -e "${RED}Error: could not remove metadata key '${remove_key}' from $id${NC}" >&2
-                    return 1
-                fi
-                # Metadata carries criteria, learnings, and handoff state. Persist
-                # it immediately: a throttled sync can otherwise leave the change
-                # only in the hot-zone DB, absent from state.sql and deltas.
-                if ! auto_sync --force; then
-                    echo -e "${RED}Error: metadata key was removed locally, but portable sync failed; resolve the error and run 'wv sync'${NC}" >&2
-                    return 1
-                fi
-                echo -e "${GREEN}✓${NC} Removed metadata key '${remove_key}' from $id"
-                return 0
+                # Staged, not written here (wv-bc5b55): an early write-and-return
+                # dropped every other flag (--status, a second --remove-key) and
+                # left later arguments unparsed, all with exit 0. Removals join
+                # the one UPDATE below, after every argument is validated.
+                remove_keys+=("$remove_key")
                 ;;
             *)
                 # No silent drops (wv-51605f): an argument the parser does not
@@ -6183,9 +6159,30 @@ cmd_update() {
     fi
     if [ "$metadata_supplied" = true ]; then
         metadata_patch=$(wv_kind_patch_metadata "$metadata_patch" "--metadata") || return 1
+        metadata_patch=$(wv_priority_patch_metadata "$metadata_patch" "--metadata") || return 1
         local metadata_esc="${metadata_patch//\'/\'\'}"
-        updates="${updates}metadata=json_patch(COALESCE(metadata, '{}'), '$metadata_esc'),"
         proposed_metadata="json_patch(COALESCE(metadata, '{}'), '$metadata_esc')"
+    fi
+    # --remove-key composes with the patch in the same expression (wv-bc5b55).
+    # A key both set by the patch and removed has no single meaning: refuse.
+    if [ "${#remove_keys[@]}" -gt 0 ]; then
+        local _rk _rk_paths=""
+        for _rk in "${remove_keys[@]}"; do
+            if [ "$metadata_supplied" = true ] && \
+               printf '%s' "$metadata_patch" | jq -e --arg k "$_rk" 'has($k)' >/dev/null 2>&1; then
+                echo -e "${RED}Error: metadata key '$_rk' is both set by --metadata and removed by --remove-key${NC}" >&2
+                return 1
+            fi
+            _rk_paths="${_rk_paths}, '\$.${_rk}'"
+        done
+        if [ "$metadata_supplied" = true ]; then
+            proposed_metadata="json_remove(${proposed_metadata}${_rk_paths})"
+        else
+            proposed_metadata="json_remove(COALESCE(metadata, '{}')${_rk_paths})"
+        fi
+    fi
+    if [ "$metadata_supplied" = true ] || [ "${#remove_keys[@]}" -gt 0 ]; then
+        updates="${updates}metadata=${proposed_metadata},"
     fi
 
     if [ -z "$updates" ]; then
@@ -6244,7 +6241,7 @@ cmd_update() {
     # Metadata carries criteria, learnings, and handoff state. Persist explicit
     # metadata updates immediately so a commit made inside the normal sync
     # throttle window cannot omit them from the portable graph artifacts.
-    if [ "$metadata_supplied" = true ]; then
+    if [ "$metadata_supplied" = true ] || [ "${#remove_keys[@]}" -gt 0 ]; then
         if ! auto_sync --force; then
             echo -e "${RED}Error: metadata was updated locally, but portable sync failed; resolve the error and run 'wv sync'${NC}" >&2
             return 1
@@ -6258,6 +6255,12 @@ cmd_update() {
     if [ "$echo_mode" = true ]; then
         db_query_json_v2 "SELECT id, text, status, metadata FROM nodes WHERE id='$id';"
     else
+        if [ "${#remove_keys[@]}" -gt 0 ]; then
+            local _rk_done
+            for _rk_done in "${remove_keys[@]}"; do
+                echo -e "${GREEN}✓${NC} Removed metadata key '${_rk_done}' from $id"
+            done
+        fi
         echo -e "${GREEN}✓${NC} Updated: $id"
     fi
 }
@@ -6325,8 +6328,10 @@ cmd_touch() {
 
     if [ -n "$metadata" ]; then
         validate_metadata_risk_level "$metadata" "--metadata" || return 1
+        validate_metadata_hints "$metadata" "--metadata" || return 1
         validate_metadata_canonical_numbers "$metadata" "--metadata" || return 1
         metadata=$(wv_kind_patch_metadata "$metadata" "--metadata") || return 1
+        metadata=$(wv_priority_patch_metadata "$metadata" "--metadata") || return 1
 
         local metadata_esc="${metadata//\'/\'\'}"
         # A failed write is a failed touch, not exit 0 with nothing stored.
@@ -6441,7 +6446,9 @@ cmd_quick() {
     fi
     validate_metadata_object "$metadata" "--metadata" || return 1
     validate_metadata_risk_level "$metadata" "--metadata" || return 1
+    validate_metadata_hints "$metadata" "--metadata" || return 1
     validate_metadata_canonical_numbers "$metadata" "--metadata" || return 1
+    metadata=$(wv_priority_patch_metadata "$metadata" "--metadata") || return 1
     metadata=$(wv_kind_create_metadata "$metadata" "$text" "" "--metadata") || return 1
 
     if ! _add_dedup_check "$text" "Use 'wv add \"...\" --force' for intentional repeat work"; then
@@ -6856,17 +6863,15 @@ cmd_ship_agent() {
         local _sa_git_root
         _sa_git_root=$(git rev-parse --show-toplevel 2>/dev/null || echo "")
         if [ -n "$_sa_git_root" ]; then
-            local _sa_changed
-            _sa_changed=$(git log --name-only --format="" --diff-filter=AMR \
-                --since="$_sa_created_at" HEAD 2>/dev/null \
-                | grep -v '^$' | sort -u || true)
-            if [ -n "$_sa_changed" ]; then
-                local _sa_id_esc="${id//\'/\'\'}"
-                while IFS= read -r _sa_path; do
-                    local _sa_pe="${_sa_path//\'/\'\'}"
-                    db_query "INSERT OR IGNORE INTO node_files(node_id, path) VALUES ('$_sa_id_esc', '$_sa_pe');" 2>/dev/null || true
-                done <<< "$_sa_changed"
-            fi
+            # -z: line mode stored a path with a non-ASCII byte in git's quoted
+            # form, a name no file has (wv-b2293f). INSERT OR IGNORE dedupes.
+            local _sa_path _sa_pe _sa_id_esc="${id//\'/\'\'}"
+            while IFS= read -r -d '' _sa_path; do
+                [ -n "$_sa_path" ] || continue
+                _sa_pe="${_sa_path//\'/\'\'}"
+                db_query "INSERT OR IGNORE INTO node_files(node_id, path) VALUES ('$_sa_id_esc', '$_sa_pe');" 2>/dev/null || true
+            done < <(git log -z --name-only --format="" --diff-filter=AMR \
+                --since="$_sa_created_at" HEAD 2>/dev/null || true)
         fi
     fi
 
@@ -7037,8 +7042,16 @@ cmd_delete() {
     if ! _wv_db_foreign_to_weave_dir; then
         local archive_dir="$WEAVE_DIR/archive"
         local archive_file="$archive_dir/$(date +%Y-%m-%d).jsonl"
-        mkdir -p "$archive_dir"
-        db_query_json "SELECT * FROM nodes WHERE id='$id'" | jq -c '.[]' >> "$archive_file" 2>/dev/null || true
+        # The row is written whole after a newline (wv-63bc5f): appended onto a
+        # torn row it fused with it. A failed write refuses the delete: the
+        # archive is its only recovery copy.
+        local _del_row
+        if ! mkdir -p "$archive_dir" \
+            || ! _del_row=$(db_query_json "SELECT * FROM nodes WHERE id='$id'" | jq -c '.[]') \
+            || ! printf '%s\n' "$_del_row" | _wv_archive_append "$archive_file"; then
+            echo -e "${RED}Error: could not archive $id to $archive_file; nothing deleted${NC}" >&2
+            return 1
+        fi
     fi
 
     # Collect connected nodes for cache invalidation

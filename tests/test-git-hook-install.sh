@@ -31,7 +31,7 @@ bad() { echo "  ✗ $1"; [ -n "${2:-}" ] && printf '%s\n' "$2" | sed 's/^/      
 check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "expected: $2"$'\n'"actual:   $3"; fi; }
 has() { if [[ "$3" == *"$2"* ]]; then ok "$1"; else bad "$1" "missing '$2' in: $3"; fi; }
 
-TMP=$(mktemp -d)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
 echo "Weave git hooks install where git runs them (wv-76c726)"

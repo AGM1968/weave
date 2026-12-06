@@ -123,9 +123,9 @@ for _class in bootstrap_allow close_gated hook_edit_tools claude_edit_exempt_pre
     unset -n _arr
 done
 
-tmp_generated=$(mktemp)
-tmp_block=$(mktemp)
-tmp_workflow=$(mktemp)
+tmp_generated=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
+tmp_block=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
+tmp_workflow=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -f "$tmp_generated" "$tmp_block" "$tmp_workflow"' EXIT
 emit_generated "$tmp_generated"
 emit_doc_block "$tmp_block"

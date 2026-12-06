@@ -577,7 +577,7 @@ def execute_vector_search(  # pylint: disable=too-many-return-statements  # noqa
 
     try:
         import numpy as np  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
-        from model2vec import StaticModel  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+        from model2vec import StaticModel  # noqa: PLC0415  # pylint: disable=import-outside-toplevel,import-error
         model = StaticModel.from_pretrained(model_name)
         q_vec = model.encode([query])[0].astype(np.float32)
     except ImportError:  # pragma: no cover - environment dependent

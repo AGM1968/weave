@@ -23,7 +23,7 @@ export WV_CALL_SOURCE=test
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WV="$(cd "$SCRIPT_DIR/.." && pwd)/scripts/wv"
-T=$(mktemp -d)
+T=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$T"' EXIT
 export WV_CONFIG_DIR="$T/cfg" WV_PROJECT_DIR="$T/repo" WEAVE_DIR="$T/repo/.weave" WV_HOT_ZONE="$T/hot"
 export WV_AGENT_ID="lineage-test" WV_REQUIRE_LEARNING=0 WV_AUTO_CHECKPOINT=0 WV_NONINTERACTIVE=1

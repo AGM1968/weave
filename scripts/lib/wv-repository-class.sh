@@ -230,7 +230,7 @@ wv_repository_audit_json() {
     local tmp_dir tracked_file markers_file history_file reachable_file residue_file rc=0
     local marker_ere='WEAVE-MANAGED|BEGIN WEAVE|weave\.codex\.v1|weave-(session|lite|inspect)|Weave (pre-commit|post-commit|prepare-commit|pre-push)'
     wv_repository_classify "$repo" "$offline"
-    tmp_dir=$(mktemp -d) || return 1
+    tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || return 1
     tracked_file="$tmp_dir/tracked"
     markers_file="$tmp_dir/markers"
     history_file="$tmp_dir/history"

@@ -1,0 +1,124 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "epic-blocks-plan",
+  "shape": "epic-blocks-another-epics-plan",
+  "summary": "An epic that blocks another epic's milestone orders it and does not make it one of its plans; a plan that only relates to an epic is not one of its plans either, so neither competes with the plan that implements the epic.",
+  "provenance": {
+    "observed": "2026-11-28",
+    "nodes": ["wv-518c6c", "wv-083988", "wv-562ed6", "wv-275ad0", "wv-31755f", "wv-0829fa"],
+    "note": "wv-0829fa: live 2026-11-28, all six competing_open_plans rows came from epic-to-plan blocks edges into milestones on another epic's path; plan-to-epic implements edges are the parent links"
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-28",
+    "basis": "owner ruling 2026-11-28 on plan membership, implements only (wv-0829fa)"
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-1b001",
+        "text": "epic: runtime replacement",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "epic",
+          "done_criteria": ["criterion 1", "criterion 2"]
+        }
+      },
+      {
+        "id": "wv-1b002",
+        "text": "milestone: contract frozen for one family",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "plan",
+          "done_criteria": ["criterion 1", "criterion 2"]
+        }
+      },
+      {
+        "id": "wv-1b003",
+        "text": "epic: gate latency",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "epic",
+          "done_criteria": ["criterion 1", "criterion 2"]
+        }
+      },
+      {
+        "id": "wv-1b004",
+        "text": "plan: separation method",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "plan",
+          "done_criteria": ["criterion 1", "criterion 2"]
+        }
+      },
+      {
+        "id": "wv-1b005",
+        "text": "plan: meaning before order",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "plan",
+          "done_criteria": ["criterion 1", "criterion 2"]
+        }
+      }
+    ],
+    "edges": [
+      {
+        "source": "wv-1b002",
+        "target": "wv-1b001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-1b004",
+        "target": "wv-1b003",
+        "type": "implements"
+      },
+      {
+        "source": "wv-1b003",
+        "target": "wv-1b002",
+        "type": "blocks"
+      },
+      {
+        "source": "wv-1b005",
+        "target": "wv-1b003",
+        "type": "relates_to"
+      }
+    ]
+  },
+  "expected": {
+    "wv-1b001": {
+      "disposition": "container",
+      "work_class": "unknown",
+      "leverage": "container",
+      "reasons": ["container_has_open_children"]
+    },
+    "wv-1b002": {
+      "disposition": "blocked",
+      "work_class": "unknown",
+      "leverage": "leaf",
+      "reasons": ["formal_blocker"]
+    },
+    "wv-1b003": {
+      "disposition": "container",
+      "work_class": "unknown",
+      "leverage": "container",
+      "reasons": ["container_has_open_children", "directly_unblocks"]
+    },
+    "wv-1b004": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "leaf"
+    },
+    "wv-1b005": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "leaf"
+    }
+  }
+}

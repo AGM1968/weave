@@ -125,12 +125,21 @@ gate_show() {
 }
 
 # gate_changed <diff-filter or ''> — plumbing diff-tree never applies rename
-# detection, so a move lists its removed path too (wv-29d13c).
+# detection, so a move lists its removed path too (wv-29d13c). A failure says
+# on stderr which side did not resolve, or git's status and its own message:
+# a bare refusal left a one-off refused gate with no cause (wv-f59b35).
 gate_changed() {
-    local base index
-    base=$(gate_side_tree base) && index=$(gate_side_tree index) || return 1
-    git diff-tree -r -z --name-only --no-renames ${1:+--diff-filter="$1"} \
-        "$base" "$index" 2>/dev/null
+    local base index err rc=0
+    base=$(gate_side_tree base) || {
+        echo "Weave gate: the base tree does not resolve (WV_GATE_BASE=${WV_GATE_BASE:-unborn})" >&2; return 1; }
+    index=$(gate_side_tree index) || {
+        echo "Weave gate: the frozen index tree does not resolve (WV_GATE_TREE=${WV_GATE_TREE:-unset})" >&2; return 1; }
+    # The paths go straight to stdout (fd 3); only git's stderr is captured,
+    # so no temp file adds a failure of its own on a full /tmp.
+    { err=$(git diff-tree -r -z --name-only --no-renames ${1:+--diff-filter="$1"} \
+        "$base" "$index" 2>&1 >&3 3>&-) || rc=$?; } 3>&1
+    [ "$rc" -eq 0 ] || echo "Weave gate: git diff-tree $base $index exited $rc: ${err:0:400}" >&2
+    return "$rc"
 }
 
 # gate_renamed — the moves between base and index, as NUL-separated
@@ -159,6 +168,30 @@ gate_ls() {
     shift
     tree=$(gate_side_tree "$side") || return 1
     git ls-tree -r -z --name-only --full-tree "$tree" -- "$@" 2>/dev/null
+}
+
+# gate_ls_match <side> <regex> — the side's tracked paths whose full path
+# matches <regex> (Python re, searched), NUL-separated. For a whole-tree query
+# that wants a few names: bash reads a NUL-delimited pipe a byte per read(2), so
+# reading every path to filter it in bash cost ~3.8 s a side on a 26k-path tree,
+# most of it graph deltas (wv-8a9f48). git ls-tree takes no glob pathspec, so the
+# filter runs in python3, which every gate already requires. Callers keep their
+# own match as the authority; this only narrows what bash reads.
+gate_ls_match() {
+    local tree side=$1 re=$2
+    tree=$(gate_side_tree "$side") || return 1
+    (
+        set -o pipefail
+        git ls-tree -r -z --name-only --full-tree "$tree" 2>/dev/null \
+            | python3 -I -c '
+import re, sys
+pattern = re.compile(sys.argv[1].encode())
+out = sys.stdout.buffer
+for path in sys.stdin.buffer.read().split(b"\0"):
+    if path and pattern.search(path):
+        out.write(path + b"\0")
+' "$re"
+    )
 }
 
 # gate_materialise <side> <dir> <path>... — through a private index, so the

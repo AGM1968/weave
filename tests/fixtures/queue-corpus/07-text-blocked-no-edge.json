@@ -1,0 +1,103 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "text-blocked-no-edge",
+  "shape": "blocked-text-without-edge",
+  "summary": "A node whose text says blocked but carries no blocking edge, beside a node formally blocked by an open blocker.",
+  "provenance": {
+    "observed": "2026-09-25",
+    "nodes": [
+      "wv-222265",
+      "wv-52fda3"
+    ],
+    "note": "task(blocked) prefixes with no blocks edge"
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-26",
+    "basis": "judge panel 180935b26 (docs/findings/judge-queue-labels-s0-2026-11-26) and owner rulings on Q5, Q8"
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-07001",
+        "text": "task(blocked): revert the mirror to a clean pull-only copy",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-07002",
+        "text": "task: publish the mirror",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-07003",
+        "text": "task: fix the mirror build",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      }
+    ],
+    "edges": [
+      {
+        "source": "wv-07003",
+        "target": "wv-07002",
+        "type": "blocks"
+      }
+    ]
+  },
+  "expected": {
+    "wv-07001": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "caveats": [
+        "text_says_blocked_without_edge"
+      ]
+    },
+    "wv-07002": {
+      "disposition": "blocked",
+      "work_class": "unknown",
+      "leverage": "leaf",
+      "reasons": [
+        "formal_blocker"
+      ]
+    },
+    "wv-07003": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "unblocker",
+      "reasons": [
+        "directly_unblocks"
+      ]
+    }
+  },
+  "expected_order": [
+    "wv-07003",
+    "wv-07001"
+  ]
+}

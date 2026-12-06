@@ -131,6 +131,10 @@ _wv_cfg_from_env=""
     _wv_cfg_from_env=1
 _wv_env_call_log_set="${WV_CALL_LOG+1}"
 _wv_env_call_log="${WV_CALL_LOG-}"
+# The journal knobs (wv-5b58b5): what the environment held before config.env is
+# read, so the rule below can restore it.
+_wv_env_aj_set="${WV_ATTEMPT_JOURNAL+1}" _wv_env_aj="${WV_ATTEMPT_JOURNAL-}"
+_wv_env_ho_set="${WV_HOOK_OBSERVATIONS+1}" _wv_env_ho="${WV_HOOK_OBSERVATIONS-}"
 WV_CONFIG_DIR="${WV_CONFIG_DIR:-$HOME/.config/weave}"
 _wv_env_file="$WV_CONFIG_DIR/config.env"
 _wv_cfg_call_log=""
@@ -175,6 +179,45 @@ if [ "${WV_TEST_SUITE:-}" = "1" ]; then
         unset WV_CALL_LOG
     fi
 fi
+# The journal knobs, WV_ATTEMPT_JOURNAL and WV_HOOK_OBSERVATIONS (wv-5b58b5),
+# under the call log's suite rule, and one stricter precedence:
+#   - a path the environment already held always beats config.env, inside a
+#     suite or not: the policy suites and E5 captures name their own journal,
+#     and a user's permanent journal must never redirect their evidence;
+#   - inside a suite with no chosen config dir, the user's config.env cannot
+#     switch a journal on, and an inherited path that is the user's own
+#     (exported by a hook or gate that loaded config.env, wv-37c458) is dropped;
+#   - inside a suite WITH a chosen config dir, an inherited path that is the
+#     user's own is dropped too, and the chosen config.env's own value applies,
+#     the call log's chosen-dir rule above (wv-271ba4: the commit gate exported
+#     the user's journal into tests/test-attempt-journal.sh, which exports its
+#     own WV_CONFIG_DIR, so the suite journalled where the user does).
+_wv_cfg_file_value() {  # _wv_cfg_file_value FILE NAME -- NAME as FILE sets it
+    [ -f "$1" ] || return 0
+    # shellcheck disable=SC1090  # path is user config, resolved at runtime
+    (unset "$2"; . "$1" >/dev/null 2>&1; printf '%s' "${!2-}")
+}
+_wv_journal_knob() {  # _wv_journal_knob NAME ENV_SET ENV_VALUE
+    local name="$1" env_set="$2" env_val="$3" user=""
+    [ "${WV_TEST_SUITE:-}" = "1" ] && user=$(_wv_cfg_file_value "$HOME/.config/weave/config.env" "$name")
+    if [ "${WV_TEST_SUITE:-}" = "1" ] && [ -z "$_wv_cfg_from_env" ]; then
+        if [ -n "$env_set" ] && [ -n "$env_val" ] && [ "$env_val" != "$user" ]; then
+            printf -v "$name" '%s' "$env_val"
+        else
+            unset "$name"
+        fi
+    elif [ "${WV_TEST_SUITE:-}" = "1" ] && [ -n "$env_set" ] && [ -n "$user" ] && [ "$env_val" = "$user" ]; then
+        user=$(_wv_cfg_file_value "$_wv_env_file" "$name")
+        if [ -n "$user" ]; then printf -v "$name" '%s' "$user"; else unset "$name"; fi
+    elif [ -n "$env_set" ]; then
+        printf -v "$name" '%s' "$env_val"
+    fi
+    return 0
+}
+_wv_journal_knob WV_ATTEMPT_JOURNAL "$_wv_env_aj_set" "$_wv_env_aj"
+_wv_journal_knob WV_HOOK_OBSERVATIONS "$_wv_env_ho_set" "$_wv_env_ho"
+unset -f _wv_journal_knob _wv_cfg_file_value
+unset _wv_env_aj_set _wv_env_aj _wv_env_ho_set _wv_env_ho
 unset -f _wv_is_user_call_log
 unset _wv_env_file _wv_cfg_from_env _wv_env_call_log_set _wv_env_call_log _wv_cfg_call_log
 
@@ -329,8 +372,10 @@ fi
 wv_resolve_mode() {
     local explicit="${1:-}"
     if [ -n "$explicit" ]; then
+        # guard is the edit guard's own pack (wv-56d7cc): explicit only, never
+        # from WV_MODE, so no other caller lands in it by environment.
         case "$explicit" in
-            bootstrap|discover|execute|full) echo "$explicit"; return ;;
+            bootstrap|discover|execute|full|guard) echo "$explicit"; return ;;
         esac
     fi
     if [ -n "${WV_MODE:-}" ]; then

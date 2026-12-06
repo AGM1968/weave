@@ -1,0 +1,102 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "p0-epic-unlinked-leaf",
+  "shape": "p0-epic-unrelated-leaf",
+  "summary": "A priority-0 epic whose only open child is an unrelated defect, while the action that advances the epic sits on a node with no edge.",
+  "provenance": {
+    "observed": "2026-09-25",
+    "nodes": [
+      "wv-4448a2",
+      "wv-51605f"
+    ],
+    "note": "both ids since archived; shape from the wv-eb8d26 summary"
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-26",
+    "basis": "judge panel 180935b26 (docs/findings/judge-queue-labels-s0-2026-11-26) and owner rulings on Q5, Q8"
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-03001",
+        "text": "epic: replace the storage layer",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "epic",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "priority": 0
+        }
+      },
+      {
+        "id": "wv-03002",
+        "text": "fix: an update flag is ignored",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-03003",
+        "text": "canary: rerun the storage canary on the new layout",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      }
+    ],
+    "edges": [
+      {
+        "source": "wv-03002",
+        "target": "wv-03001",
+        "type": "implements"
+      }
+    ]
+  },
+  "expected": {
+    "wv-03001": {
+      "disposition": "container",
+      "work_class": "unknown",
+      "leverage": "container",
+      "reasons": [
+        "container_has_open_children"
+      ]
+    },
+    "wv-03002": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "root",
+      "reasons": [
+        "path_to_priority_root"
+      ],
+      "explicit_priority": 2
+    },
+    "wv-03003": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan"
+    }
+  },
+  "expected_order": [
+    "wv-03002",
+    "wv-03003"
+  ]
+}

@@ -144,7 +144,7 @@ wv_run_cache_wrap() {
     fi
 
     local tmp rc=0
-    tmp=$(mktemp "$WV_RUN_CACHE_DIR/.tmp.XXXXXX" 2>/dev/null) || tmp=$(mktemp)
+    tmp=$(mktemp "$WV_RUN_CACHE_DIR/.tmp.XXXXXX" 2>/dev/null) || tmp=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     if "$dispatch_func" "$@" > "$tmp"; then
         mv "$tmp" "$cache_file"
         cat "$cache_file"

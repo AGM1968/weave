@@ -8,7 +8,7 @@ trap 'echo "hook dispatch: FAILED at line $LINENO: $BASH_COMMAND" >&2' ERR
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WV="$PROJECT_ROOT/scripts/wv"
-TEST_DIR="$(mktemp -d)"
+TEST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")"
 
 cleanup() { rm -rf "$TEST_DIR"; }
 trap cleanup EXIT

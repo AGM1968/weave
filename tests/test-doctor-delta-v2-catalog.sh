@@ -33,7 +33,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WV="$PROJECT_ROOT/scripts/wv"
 REPLAY="$PROJECT_ROOT/scripts/lib/wv-delta-v2-replay.py"
 
-TEST_DIR=$(mktemp -d)
+TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 export WV_CONFIG_DIR="$TEST_DIR/config"
 
 cleanup() { cd /tmp && rm -rf "$TEST_DIR"; }

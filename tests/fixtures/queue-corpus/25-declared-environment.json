@@ -1,0 +1,137 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "declared-environment",
+  "shape": "declared-environment",
+  "summary": "Nodes that declare environment requirements, judged against one provider observation that reports one requirement absent, one available and leaves one unreported.",
+  "provenance": {
+    "observed": "2026-11-28",
+    "nodes": [
+      "wv-df53b7"
+    ],
+    "note": "the 2026-11-28 review found the top runnable items were owner decisions"
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-28",
+    "basis": "owner approved the S3b labels as proposed (wv-df53b7)"
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "session": "agent-a"
+    },
+    "environment": {
+      "provider": "probe-a",
+      "requirements": {
+        "machine:runner-b": "absent",
+        "service:queue-a": "available"
+      }
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-19001",
+        "text": "task: measure on the second runner",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "environment": [
+            "machine:runner-b"
+          ]
+        }
+      },
+      {
+        "id": "wv-19002",
+        "text": "task: replay through the queue service",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "environment": [
+            "service:queue-a"
+          ]
+        }
+      },
+      {
+        "id": "wv-19003",
+        "text": "task: compare with the sibling checkout",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "environment": [
+            "repo:sibling-a"
+          ]
+        }
+      },
+      {
+        "id": "wv-19004",
+        "text": "task: the full cross-host comparison",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "environment": [
+            "service:queue-a",
+            "repo:sibling-a",
+            "machine:runner-b"
+          ]
+        }
+      }
+    ],
+    "edges": []
+  },
+  "expected": {
+    "wv-19001": {
+      "disposition": "blocked",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "reasons": [
+        "environment_unavailable"
+      ]
+    },
+    "wv-19002": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "reasons": []
+    },
+    "wv-19003": {
+      "disposition": "blocked",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "reasons": [
+        "environment_unknown"
+      ]
+    },
+    "wv-19004": {
+      "disposition": "blocked",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "reasons": [
+        "environment_unavailable"
+      ],
+      "caveats": [
+        "environment_unknown"
+      ]
+    }
+  },
+  "open_questions": [
+    "environment_unknown decides blocked, as the S3b node text states: until a provider is wired every declared environment reads blocked"
+  ]
+}

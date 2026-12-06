@@ -509,45 +509,104 @@ wv_load_ack() { python3 "$_WV_LOAD_ACK_PY" show "$1"; }
 # A failure leaves them unrecorded, which can only fence: the safe direction.
 wv_deltas_emitted() { python3 "$_WV_LOAD_ACK_PY" emitted "$@" >/dev/null 2>&1 || true; }
 
-# wv_unloaded_fence DB WEAVE_DIR — 0 when every published delta file was
-# absorbed by DB's last complete load or published by DB since. Otherwise prints
-# those it lacks, one per line, and returns 1 (wv-287e89): a pull or another
-# session's sync brought changes DB never replayed, and writing state.sql from
-# it drops them from the snapshot. A failure to check also fences.
+# wv_load_ack_fresh DB WEAVE_DIR — acknowledge the empty catalog for a database
+# created over a .weave/ with no state.sql and no delta file, so a new graph's
+# own syncs are not fenced as an unknown base. Anything else stays
+# unacknowledged, and fences until a load: the safe direction.
+wv_load_ack_fresh() { python3 "$_WV_LOAD_ACK_PY" fresh "$1" "$2" >/dev/null 2>&1 || true; }
+
+# wv_export_regressions COMMITTED NEW — what the NEW dump loses against the
+# COMMITTED state.sql, one "class<TAB>id" per line: dropped_committed (no
+# tombstone) or reverted_close (not newer). 0 none, 1 some, 2 unreadable.
+wv_export_regressions() {
+    local rc=0
+    python3 "$_WV_LOAD_ACK_PY" regressions "$1" "$2" 2>&1 || rc=$?
+    case "$rc" in 0|1) return "$rc" ;; *) return 2 ;; esac
+}
+
+# wv_unloaded_fence DB WEAVE_DIR — 0 when state.sql may be written from DB as
+# far as loads go. Otherwise prints the evidence and returns the verdict class
+# of wv-load-ack.py unloaded (wv-287e89, wv-e4f7dc): 1 unloaded_deltas (delta
+# files from a pull or another session's sync that DB never replayed), 4
+# no_base_revision (no load of this .weave/ was ever acknowledged), 5
+# load_failed (the last load did not complete), 6 check_failed. Every one of
+# them fences: an unknown base is never clean.
 wv_unloaded_fence() {
     local out rc=0
     out=$(python3 "$_WV_LOAD_ACK_PY" unloaded "$1" "$2" 2>&1) || rc=$?
     [ "$rc" -eq 0 ] && return 0
-    printf '%s\n' "${out:-could not list the delta catalog}"
-    return 1
+    printf '%s\n' "${out:-could not judge the load acknowledgement}"
+    case "$rc" in 1|4|5) return "$rc" ;; *) return 6 ;; esac
 }
 
-# _wv_unloaded_explain WHAT MISSING — the fence message for wv_unloaded_fence.
+# _wv_unloaded_reason RC — the verdict class wv_unloaded_fence returned.
+_wv_unloaded_reason() {
+    case "$1" in
+        1) printf unloaded_deltas ;;
+        4) printf no_base_revision ;;
+        5) printf load_failed ;;
+        *) printf check_failed ;;
+    esac
+}
+
+# _wv_unloaded_explain WHAT EVIDENCE RC — the fence message for wv_unloaded_fence.
 _wv_unloaded_explain() {
     local n
-    n=$(printf '%s\n' "$2" | grep -c .)
     {
-        echo "⚠  wv: $1: ${n} delta file(s) in ${WEAVE_DIR:-.weave}/deltas/ this database neither loaded nor published: they came from elsewhere (a pull or another session's sync), or predate this check (wv-287e89):"
-        printf '%s\n' "$2" | head -3 | sed 's/^/      /'
-        [ "$n" -le 3 ] || echo "      ... and $((n - 3)) more"
-        echo "    Writing state.sql from it would drop those changes from the snapshot."
+        case "$3" in
+            1)
+                n=$(printf '%s\n' "$2" | grep -c .)
+                echo "⚠  wv: $1: ${n} delta file(s) in ${WEAVE_DIR:-.weave}/deltas/ this database neither loaded nor published: they came from elsewhere (a pull or another session's sync) (wv-287e89):"
+                sed -n '1,3s/^/      /p' <<< "$2"
+                [ "$n" -le 3 ] || echo "      ... and $((n - 3)) more"
+                echo "    Writing state.sql from it would drop those changes from the snapshot." ;;
+            4)
+                echo "⚠  wv: $1: this database's base is unknown (wv-e4f7dc): $2."
+                echo "    It was never loaded from this .weave/, or it predates load acknowledgements, so it may"
+                echo "    lack committed nodes and statuses. Writing state.sql from it could overwrite them." ;;
+            5)
+                echo "⚠  wv: $1: $2 (wv-e4f7dc)."
+                echo "    A database whose load did not complete may lack committed changes; writing state.sql"
+                echo "    from it could overwrite them. If 'wv load' keeps failing, its reasons name the delta"
+                echo "    to repair." ;;
+            *)
+                echo "⚠  wv: $1: the load acknowledgement could not be checked (wv-e4f7dc): $2." ;;
+        esac
         echo "    Recover with 'wv load': it publishes this database's unsynced changes as deltas,"
         echo "    then reloads state.sql and replays every delta, theirs and yours."
     } >&2
 }
 
+# _wv_writer_fence_verdict DECISION REASON — the sync_state_writer_base verdict,
+# recorded only for an explicit wv sync (as sync_shrink_floor is): elsewhere the
+# fence is a side effect of the call, not its operation's decision.
+_wv_writer_fence_verdict() {
+    [ "${_WV_ATTEMPT_OPERATION:-sync}" = "sync" ] || return 0
+    if [ "$1" = allow ]; then
+        wv_policy_verdict sync_state_writer_base allow no "" "the database holds every committed change it can see"
+    else
+        wv_policy_verdict sync_state_writer_base deny yes "" "state.sql not written: $2" "{\"reason\":\"$2\"}"
+    fi
+}
+
 # wv_state_writer_fence WHAT — 0 when state.sql may be written from WV_DB;
-# otherwise prints why (compaction or unloaded deltas) and returns 1.
+# otherwise prints why and returns 1. The reason is typed (compaction,
+# unloaded_deltas, no_base_revision, load_failed, check_failed) and recorded as
+# the sync_state_writer_base verdict. No bypass: the recovery is wv load.
 wv_state_writer_fence() {
-    local fenced
+    local fenced rc=0
     if ! fenced=$(wv_compaction_fence "$WV_DB" "$WEAVE_DIR"); then
+        _wv_writer_fence_verdict deny compaction
         _wv_fence_explain "$1" "$fenced"
         return 1
     fi
-    if ! fenced=$(wv_unloaded_fence "$WV_DB" "$WEAVE_DIR"); then
-        _wv_unloaded_explain "$1" "$fenced"
+    fenced=$(wv_unloaded_fence "$WV_DB" "$WEAVE_DIR") || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        _wv_writer_fence_verdict deny "$(_wv_unloaded_reason "$rc")"
+        _wv_unloaded_explain "$1" "$fenced" "$rc"
         return 1
     fi
+    _wv_writer_fence_verdict allow
     return 0
 }
 
@@ -877,6 +936,40 @@ WHERE id <= (SELECT max_id FROM _warp_watermark)
 UPDATE _warp_changes SET operation = 'DELETE', old_data = NULL, new_data = NULL
 WHERE id IN (SELECT keep_id FROM _warp_net WHERE first_op != 'INSERT' AND exists_after = 0);
 
+-- A node changed only by UPDATEs (it existed before the batch, exists now, and
+-- no INSERT or DELETE is in its group): net UPDATE, old_data the group's first
+-- pre-image and new_data the live row, so it publishes as node_patch with the
+-- pre-batch values as expected. Netted to INSERT instead, two edits between
+-- syncs (text, then metadata) went out as node_create; a receiver refused that
+-- create as a precondition conflict and the replay, which names lost patches,
+-- never told the losing clone its edit was gone (wv-f47aba). Every chain with
+-- an INSERT or DELETE keeps the INSERT rule below (the recreate case above).
+ALTER TABLE _warp_net ADD COLUMN all_update INTEGER;
+UPDATE _warp_net SET all_update = NOT EXISTS (
+  SELECT 1 FROM _warp_changes w
+  WHERE w.table_name = _warp_net.table_name AND w.row_id = _warp_net.row_id
+    AND w.id <= (SELECT max_id FROM _warp_watermark) AND w.operation != 'UPDATE'
+);
+DELETE FROM _warp_changes
+WHERE id <= (SELECT max_id FROM _warp_watermark)
+  AND id NOT IN (SELECT keep_id FROM _warp_net WHERE table_name = 'nodes' AND all_update = 1 AND exists_after > 0)
+  AND (table_name, row_id) IN (
+    SELECT table_name, row_id FROM _warp_net WHERE table_name = 'nodes' AND all_update = 1 AND exists_after > 0
+  );
+UPDATE _warp_changes
+SET operation = 'UPDATE',
+    old_data = (SELECT w.first_old FROM _warp_net w WHERE w.keep_id = _warp_changes.id),
+    new_data = (
+      SELECT json_object('id',n.id,'text',n.text,'status',n.status,
+                          'metadata',n.metadata,'alias',n.alias,
+                          'created_at',n.created_at,'updated_at',n.updated_at)
+      FROM nodes n JOIN _warp_net w ON w.keep_id = _warp_changes.id
+      WHERE n.id = w.row_id
+    )
+WHERE id IN (
+  SELECT keep_id FROM _warp_net WHERE table_name = 'nodes' AND all_update = 1 AND exists_after > 0
+);
+
 -- Exists now (regardless of whether it existed before): net INSERT, new_data
 -- read FRESH from the live table -- never from a historical snapshot, which
 -- is exactly what was incomplete (missing created_at) or stale (predating a
@@ -885,7 +978,8 @@ DELETE FROM _warp_changes
 WHERE id <= (SELECT max_id FROM _warp_watermark)
   AND id NOT IN (SELECT keep_id FROM _warp_net WHERE exists_after > 0)
   AND (table_name, row_id) IN (
-    SELECT table_name, row_id FROM _warp_net WHERE exists_after > 0
+    SELECT table_name, row_id FROM _warp_net
+    WHERE exists_after > 0 AND NOT (table_name = 'nodes' AND all_update = 1)
   );
 UPDATE _warp_changes
 SET operation = 'INSERT',
@@ -898,7 +992,7 @@ SET operation = 'INSERT',
       WHERE w.table_name = 'nodes' AND n.id = w.row_id
     )
 WHERE id IN (
-  SELECT keep_id FROM _warp_net WHERE exists_after > 0 AND table_name = 'nodes'
+  SELECT keep_id FROM _warp_net WHERE exists_after > 0 AND table_name = 'nodes' AND all_update = 0
 );
 UPDATE _warp_changes
 SET operation = 'INSERT',

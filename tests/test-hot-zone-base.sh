@@ -284,6 +284,78 @@ print(_hot_zone_dir_problem("/", os.getuid()))')
     check "python refuses a directory of another uid" "is owned by uid 0, not $(id -u)" "$out"
 fi
 
+# wv-809024: the zone (700) and the database (600) are tightened in case they
+# predate the umask, and a chmod that fails (not the owner, a read-only mount)
+# was swallowed, so an older graph could stay readable without a word. A chmod
+# stub on PATH fails only for the scratch zone's paths.
+echo "hardening the zone and database: a failed chmod is reported, a successful one is silent"
+HR="$T/harden-repo" HZ="$T/harden-zone" HB="$T/harden-bin"
+mkdir -p "$HR/.weave" "$HB"
+git -C "$HR" init -q
+real_chmod=$(command -v chmod)
+printf '#!/bin/bash\ncase "${2:-}" in "%s"|"%s"/*) exit 1 ;; esac\nexec "%s" "$@"\n' "$HZ" "$HZ" "$real_chmod" > "$HB/chmod"
+"$real_chmod" +x "$HB/chmod"
+hwv() {  # hwv [stub] <wv args...> -> stderr of a wv call against the scratch zone
+    local path="$PATH"
+    if [ "$1" = stub ]; then path="$HB:$PATH"; shift; fi
+    (cd "$HR" && PATH="$path" WEAVE_DIR="$HR/.weave" WV_HOT_ZONE="$HZ" WV_DB="$HZ/brain.db" \
+        WV_CONFIG_DIR="$T/harden-cfg" "$ROOT/scripts/wv" "$@") </dev/null 2>&1 >/dev/null
+}
+err=$(hwv init)
+check "(control) wv init with a working chmod says nothing about modes" "" "$(grep -F 'could not set mode' <<<"$err")"
+check "...and leaves the database at 600" "600" "$(mode_of "$HZ/brain.db")"
+"$real_chmod" 644 "$HZ/brain.db"; "$real_chmod" 755 "$HZ"
+err=$(hwv stub init)
+has "a failed chmod on an existing database is reported with its path" "could not set mode 600 on $HZ/brain.db" "$err"
+has "a failed chmod on the zone is reported with its path" "could not set mode 700 on $HZ" "$err"
+# With no state.sql, load hardens the zone and then initialises the database in
+# the same process, which hardens it again: one warning, not two.
+err=$(hwv stub load)
+has "(precondition) the load has no state.sql" "No state.sql found" "$err"
+check "wv load reports a failed chmod on the zone once, though it hardens it twice" "1" \
+    "$(grep -cF -- "could not set mode 700 on $HZ;" <<<"$err")"
+# --if-changed with a current receipt returns before the database is touched, so
+# only load's own hardening of the zone runs.
+"$real_chmod" 700 "$HZ"
+hwv sync >/dev/null && hwv load >/dev/null  # a state.sql and its receipt
+"$real_chmod" 755 "$HZ"
+err=$(hwv stub load --if-changed)
+has "(precondition) the second load is skipped on its receipt" "rebuild skipped" "$err"
+has "...and still reports a failed chmod on the zone" "could not set mode 700 on $HZ" "$err"
+"$real_chmod" 700 "$HZ"; "$real_chmod" 600 "$HZ/brain.db"
+
+# ── outside a repository: a zone, never the base itself (wv-ce153c) ─────────
+# A call from / used the base as its zone, so its database, locks and the
+# attempt journal's per-call marker directory landed beside the zones, where
+# doctor and gc read them as a zone with no owner. The base holds zones only.
+echo "outside a repository: the call gets a zone under the base, never the base"
+R="$T/norepo"; mkdir -p "$R/tmp" "$T/norepo-home" "$T/norepo-cfg"
+# resolver1 is a shell function, so env cannot run it: a subshell exports instead.
+norepo() { (cd "$1" && shift && unset WV_HOT_ZONE WV_DB WV_PROJECT_DIR &&
+    export HOME="$T/norepo-home" WV_TEST_MODE=1 WV_TEST_HOT_ZONE_ROOT="$R" && resolver1 "$@"); }
+NB=$(norepo / resolve_hot_zone /)
+NZ="$NB/$(echo / | md5sum | cut -c1-8)"
+[ -n "$NB" ] && [ "${NB#"$R"/}" != "$NB" ] && ok "(precondition) the base resolves under the test root" \
+    || bad "(precondition) the base resolves under the test root" "got [$NB]"
+for where in / "$T/norepo-home"; do
+    check "from ${where/#$T/<T>}: the zone is a directory under the base" "${NZ//$T/<T>}" \
+        "$(norepo "$where" resolve_repo_hot_zone "$NB" | sed "s|$T|<T>|g")"
+done
+(cd / && env -u WV_HOT_ZONE -u WV_DB -u WV_PROJECT_DIR HOME="$T/norepo-home" WV_CONFIG_DIR="$T/norepo-cfg" \
+    WV_TEST_MODE=1 WV_TEST_HOT_ZONE_ROOT="$R" WV_ATTEMPT_JOURNAL="$T/norepo-journal.jsonl" \
+    WV_AUTO_SYNC=0 WV_AUTO_CHECKPOINT=0 bash -c '"$1" --version; "$1" status' _ "$ROOT/scripts/wv" >/dev/null 2>&1)
+[ -s "$T/norepo-journal.jsonl" ] && ok "(precondition) the calls from / were journaled" \
+    || bad "(precondition) the calls from / were journaled" "no journal at $T/norepo-journal.jsonl"
+[ -d "$NB" ] || bad "(precondition) the calls from / created the base" "no $NB"
+stray=""
+for e in "$NB"/* "$NB"/.[!.]*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    [ -d "$e" ] && [ ! -L "$e" ] && [[ "${e##*/}" =~ ^[0-9a-f]{8}$ ]] || stray="$stray ${e##*/}"
+done
+check "a journaled wv --version and wv status from / leave only zone directories in the base" "" "${stray# }"
+check "the no-repository zone's owner is live, not unknown" "live" \
+    "$(resolver1 hot_zone_owner_state "$NZ" | cut -f1)"
+
 echo ""
 echo "Results: $pass/$run passed"
 [ "$pass" -eq "$run" ] && echo "All tests passed" || { echo "FAILED"; exit 1; }

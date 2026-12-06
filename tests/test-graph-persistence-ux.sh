@@ -25,7 +25,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WV="$REPO_ROOT/scripts/wv"
 DRIVER="$REPO_ROOT/scripts/merge-trails.py"
 
-T=$(mktemp -d)
+T=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$T"' EXIT
 export WV_CONFIG_DIR="$T/cfg" WV_AGENT_ID="persist-test" WV_REQUIRE_LEARNING=0
 export WV_AUTO_CHECKPOINT=0 WV_NONINTERACTIVE=1 WV_LIB_DIR="$REPO_ROOT/scripts"

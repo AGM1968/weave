@@ -1,0 +1,116 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "evidence-recapture",
+  "shape": "source-edit-then-recapture",
+  "summary": "Two nodes whose attributed files lie in a declared evidence closure, and the recapture that those edits invalidate; the sources order before the single recapture.",
+  "provenance": {
+    "observed": "2026-09-25",
+    "nodes": [
+      "wv-ac00d4"
+    ],
+    "note": "a commit that changed a declared closure, followed by a recapture node"
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-26",
+    "basis": "judge panel 180935b26 (docs/findings/judge-queue-labels-s0-2026-11-26) and owner rulings on Q5, Q8"
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    },
+    "evidence_closure": {
+      "domain-x": [
+        "core/writer.src",
+        "core/sync.src"
+      ]
+    },
+    "node_files": {
+      "wv-0a001": [
+        "core/writer.src"
+      ],
+      "wv-0a002": [
+        "core/sync.src"
+      ]
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-0a003",
+        "text": "task: recapture domain-x evidence",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "work_class": "evidence",
+          "evidence_action": "recapture",
+          "evidence_domain": "domain-x"
+        }
+      },
+      {
+        "id": "wv-0a001",
+        "text": "fix: change the core writer",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "work_class": "implementation"
+        }
+      },
+      {
+        "id": "wv-0a002",
+        "text": "fix: change the sync path",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "work_class": "implementation"
+        }
+      }
+    ],
+    "edges": []
+  },
+  "expected": {
+    "wv-0a001": {
+      "disposition": "runnable",
+      "work_class": "implementation",
+      "leverage": "orphan",
+      "evidence_stage": "before-recapture",
+      "reasons": [
+        "source_in_evidence_closure"
+      ]
+    },
+    "wv-0a002": {
+      "disposition": "runnable",
+      "work_class": "implementation",
+      "leverage": "orphan",
+      "evidence_stage": "before-recapture",
+      "reasons": [
+        "source_in_evidence_closure"
+      ]
+    },
+    "wv-0a003": {
+      "disposition": "runnable",
+      "work_class": "evidence",
+      "leverage": "orphan",
+      "evidence_stage": "recapture"
+    }
+  },
+  "expected_order": [
+    "wv-0a001",
+    "wv-0a002",
+    "wv-0a003"
+  ]
+}

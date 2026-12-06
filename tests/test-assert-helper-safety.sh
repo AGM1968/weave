@@ -83,7 +83,7 @@ fi
 # scripts/wv, scripts/wv-test and scripts/wv-battery-wrapper are shipped entry
 # points with no extension. Selecting files on the suffix alone excluded them
 # from every production-wide claim this audit makes.
-EXTLESS=$(mktemp -d)
+EXTLESS=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 printf '#!/usr/bin/env bash\ngrep -q "$extensionless" file\n' > "$EXTLESS/toolname"
 chmod +x "$EXTLESS/toolname"
 EXT_OUT=$(python3 "$SCANNER" "$EXTLESS" 2>/dev/null || true)
@@ -219,7 +219,7 @@ fi
 # The clean-repo claim above is only as wide as the files the walk selects: 1b's
 # guarantee, for this scanner. Inverting its suffix test dropped every
 # extensionless entry point (scripts/wv) and still read clean (wv-8fb6c6).
-PIPE_EXTLESS=$(mktemp -d)
+PIPE_EXTLESS=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 printf '#!/usr/bin/env bash\nset -o pipefail\nproducer | grep -q "extensionless"\n' > "$PIPE_EXTLESS/toolname"
 # A dotted name is decided by its suffix, even under a shell shebang.
 printf '#!/usr/bin/env bash\nset -o pipefail\nproducer | grep -q "dotted"\n' > "$PIPE_EXTLESS/helper.py"

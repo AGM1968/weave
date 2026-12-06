@@ -29,7 +29,7 @@ PARALLEL=true
 SUITE_FILTER=""
 INCLUDE_SLOW=false
 
-while [ $# -gt 0 ]; do
+while [ "$#" -gt 0 ]; do
     case "$1" in
         --verbose|-v)   VERBOSE=true ;;
         --parallel|-p)  PARALLEL=true ;;
@@ -90,6 +90,7 @@ declare -a FAST_SUITES=(
     "test-test-line-ratchet.sh:Net Test Lines Are Reported, Never Refused"
     "test-init-repo.sh:Init-Repo Tests"
     "test-install-ast-grep.sh:Install ast-grep Opt-in Tests"
+    "test-install-fail-fast.sh:Install Fail-Fast Tests"
     "test-install-file.sh:Install File Atomic-Replace Tests"
     "test-install-provenance.sh:Install Provenance Tests"
     "test-concurrent-session.sh:Concurrent Session Detection Tests"
@@ -160,8 +161,20 @@ declare -a FAST_SUITES=(
     "test-doctor-guides.sh:Doctor Guide Validity and Completeness"
     "test-cmd-battery.sh:Command-Surface Battery"
     "test-schema-contract.sh:SQL-vs-Schema Contract"
+    "test-queue-corpus.sh:Work-Order Queue Corpus"
+    "test-queue-facts.sh:Work-Order Queue Facts"
+    "test-queue-classify.sh:Work-Order Queue Classification"
+    "test-queue-order.sh:Work-Order Queue Order and Identity"
+    "test-queue-cli.sh:Work-Order Queue Read Command"
+    "test-hold-cli.sh:Pinned-Run Hold Command"
+    "test-declared-hints.sh:Work-Order Declared Scheduling Hints"
+    "test-permanent-journals.sh:Permanent Journals"
+    "test-read-path-writes.sh:Read Commands Write Nothing"
+    "test-overlap-provider.sh:Overlap Provider"
+    "test-ready-facts.sh:Ready Eligibility Facts"
     "test-citation-drift.sh:Doc Citation Drift"
     "test-policy-contract.sh:Policy Rules Contract"
+    "test-policy-contract-tools.sh:Policy Checker Negative Controls"
     "test-risk-level-authority.sh:risk_level Authority"
     "test-status-authority.sh:status Authority"
     "test-node-kind.sh:Node Kind Authority"
@@ -219,6 +232,10 @@ declare -a FAST_SUITES=(
     "test-load-ack-visibility.sh:An Unacknowledged Graph Load Is Loud"
     "test-checkpoint-ff-only.sh:An Auto-Checkpoint Never Rewrites History"
     "test-gate-lanes.sh:Gate Candidate Lanes"
+    "test-gate-input-keys.sh:Reuse Keys Follow Declared Inputs (prepared, L1)"
+    "test-gate-input-key-contract.sh:The Snapshot-v2 Input Key Contract (L1)"
+    "test-gate-lane-reuse.sh:An Unchanged Lane Is Not Rerun (prepared, L1)"
+    "test-push-receipt.sh:One Revision-Bound Push Receipt (prepared, L2)"
     "test-gate-roles.sh:Gate Role Contract"
     "test-gate-pool-order.sh:Gate Pool Launch Order And Lane Shares"
     "test-shellcheck-gate.sh:Shellcheck Gate Policy Transitions"
@@ -346,11 +363,11 @@ run_suite() {
     if [ "$VERBOSE" = true ]; then
         echo -e "${CYAN}Running: $name${NC}"
         echo "─────────────────────────────────────────────────────────────────────────────"
-        output=$(BASH_ENV="$SUITE_BASH_ENV" bash "$SCRIPT_DIR/$script" 2>&1) && exit_code=0 || exit_code=$?
+        output=$(BASH_ENV="$SUITE_BASH_ENV" bash "$SCRIPT_DIR/$script" 2>&1) && exit_code=0 || exit_code="$?"
         echo "$output"
         echo ""
     else
-        output=$(BASH_ENV="$SUITE_BASH_ENV" bash "$SCRIPT_DIR/$script" 2>&1) && exit_code=0 || exit_code=$?
+        output=$(BASH_ENV="$SUITE_BASH_ENV" bash "$SCRIPT_DIR/$script" 2>&1) && exit_code=0 || exit_code="$?"
     fi
     EXECUTED_SUITES+=("$script")
 
@@ -364,8 +381,8 @@ run_suite() {
     clean_output=$(printf '%s' "$output" | LC_ALL=C sed $'s/\e\\[[0-9;]*m//g')
     local counted=true
     _suite_counts "$clean_output" || { counted=false; UNCOUNTED_SUITES+=("$script"); }
-    passed=$PARSED_PASSED
-    tests=$PARSED_TESTS
+    passed="$PARSED_PASSED"
+    tests="$PARSED_TESTS"
     local count_label="$passed/$tests tests"
     [ "$counted" = true ] || count_label="no test count"
 
@@ -432,25 +449,25 @@ if [ "$PARALLEL" = true ]; then
     echo ""
 
     # Run bounded batches so resource-heavy suites cannot starve one another.
-    run_id=$$
+    run_id="$$"
     for ((batch_start=0; batch_start<${#SUITES[@]}; batch_start+=MAX_PARALLEL)); do
         declare -a PIDS=()
         batch_end=$((batch_start + MAX_PARALLEL))
         [ "$batch_end" -gt "${#SUITES[@]}" ] && batch_end="${#SUITES[@]}"
 
         for ((i=batch_start; i<batch_end; i++)); do
-            script="${SUITES[$i]%%:*}"
+            script="${SUITES[i]%%:*}"
             (BASH_ENV="$SUITE_BASH_ENV" bash "$SCRIPT_DIR/$script" > "$RUN_SCRATCH/wv-test-${run_id}-$script.out" 2>&1) &
-            PIDS+=($!)
+            PIDS+=("$!")
         done
 
         for ((i=batch_start; i<batch_end; i++)); do
-            suite="${SUITES[$i]}"
+            suite="${SUITES[i]}"
             script="${suite%%:*}"
             name="${suite#*:}"
             pid="${PIDS[$((i - batch_start))]}"
 
-            wait "$pid" && exit_code=0 || exit_code=$?
+            wait "$pid" && exit_code=0 || exit_code="$?"
             EXECUTED_SUITES+=("$script")
 
             suite_log="$RUN_SCRATCH/wv-test-${run_id}-$script.out"
@@ -466,8 +483,8 @@ if [ "$PARALLEL" = true ]; then
                 UNCOUNTED_SUITES+=("$script")
                 count_label="no test count"
             fi
-            passed=$PARSED_PASSED
-            tests=$PARSED_TESTS
+            passed="$PARSED_PASSED"
+            tests="$PARSED_TESTS"
             [ -n "$count_label" ] || count_label="$passed/$tests tests"
 
             TOTAL_PASSED=$((TOTAL_PASSED + passed))

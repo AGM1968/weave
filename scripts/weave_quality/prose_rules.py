@@ -578,6 +578,15 @@ def _repo_relative_posix(path: Path, repo: Path) -> str:
     try:
         return path_abs.relative_to(_lexical_abspath(repo)).as_posix()
     except ValueError:
+        pass
+    # The same directory by another spelling: git names the repository by its
+    # real path, and macOS reaches /tmp and $TMPDIR through /private (wv-e6ca42).
+    # Only the directories are resolved: the leaf keeps the name it was given,
+    # so a symlinked file is never keyed as the file it points to.
+    try:
+        spelled = Path(os.path.realpath(path_abs.parent)) / path_abs.name
+        return spelled.relative_to(os.path.realpath(repo)).as_posix()
+    except (OSError, ValueError):
         return path_abs.as_posix()
 
 

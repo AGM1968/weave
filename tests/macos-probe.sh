@@ -34,7 +34,7 @@ if ! fts5_probe; then
     step "install refuses a sqlite3 without FTS5" bash -c '
         out=$(cd "$1" && ./install.sh 2>&1); rc=$?; printf "%s\n" "$out" | grep -i -A2 fts5
         [ "$rc" -ne 0 ] && [[ "$out" == *"has no FTS5 module"* ]]' _ "$ROOT"
-    FTS_BIN=$(mktemp -d) && ln -s /usr/bin/sqlite3 "$FTS_BIN/sqlite3" && export PATH="$FTS_BIN:$PATH"
+    FTS_BIN=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") && ln -s /usr/bin/sqlite3 "$FTS_BIN/sqlite3" && export PATH="$FTS_BIN:$PATH"
 fi
 step "sqlite3 on PATH has FTS5" bash -c 'command -v sqlite3; sqlite3 :memory: "CREATE VIRTUAL TABLE t USING fts5(a);"'
 # wv_bound, the one deadline mechanism, needs perl with core POSIX and
@@ -48,7 +48,7 @@ step "date +%s%N (reported)" bash -c 'out=$(date +%s%N); echo "$out"; case "$out
 # Read-only opens of a WAL database that has no -wal/-shm beside it (a .backup
 # copy), per sqlite3 build: which open forms work here (wv-986156).
 step "read-only opens of a WAL copy (reported)" bash -c '
-    d=$(mktemp -d); trap "rm -rf \"\$d\"" EXIT
+    d=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX"); trap "rm -rf \"\$d\"" EXIT
     for s in /usr/bin/sqlite3 "$(command -v sqlite3)"; do
         [ -x "$s" ] || continue
         rm -f "$d"/*; "$s" "$d/live.db" "PRAGMA journal_mode=WAL; CREATE TABLE t(a); INSERT INTO t VALUES (1),(2);" >/dev/null
@@ -81,14 +81,14 @@ step "a hook under /bin/bash 3.2 re-executes too" bash -c '
     case "$out" in *"bad substitution"*|*"syntax error"*|*"needs bash 4"*) exit 1 ;; esac
     exit 0'
 
-R=$(mktemp -d)/repo
+R=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")/repo
 mkdir -p "$R" && git -C "$R" init -q && git -C "$R" config user.email probe@example.invalid && git -C "$R" config user.name probe
 in_repo() { (cd "$R" && "$@"); }
 step "wv init" in_repo wv init
 if [ -n "$NOFTS_DIR" ]; then
     # shellcheck disable=SC2016  # expands in the child shell, by design
     step "wv init refuses the sqlite3 without FTS5" bash -c '
-        r=$(mktemp -d) && git -C "$r" init -q
+        r=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") && git -C "$r" init -q
         out=$(cd "$r" && PATH="$1:$PATH" wv init 2>&1); rc=$?; printf "%s\n" "$out" | sed -n 1,4p
         [ "$rc" -ne 0 ] && [[ "$out" == *"has no FTS5 module"* ]] && [[ "$out" != *Initialized* ]]' _ "$NOFTS_DIR"
 fi
@@ -124,7 +124,7 @@ step "wv hotzone migrate (nothing to do off Linux)" in_repo wv hotzone migrate
 step "flock(1) presence (report only; wv-lock.sh uses python3 fcntl without it)" bash -c 'command -v flock || echo "flock(1) absent"'
 # shellcheck disable=SC2016  # expands in the child shell, by design
 step "python fcntl lock on an inherited fd holds (fallback canary)" bash -c '
-    L=$(mktemp); exec {fd}>>"$L"
+    L=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX"); exec {fd}>>"$L"
     python3 -c "import fcntl,sys; fcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX)" "$fd" || exit 2
     if python3 -c "import fcntl,sys; f=open(sys.argv[1],\"a\"); fcntl.flock(f, fcntl.LOCK_EX|fcntl.LOCK_NB)" "$L" 2>/dev/null; then
         echo "a second process got the lock: the fallback does NOT hold"; exit 1
@@ -140,7 +140,7 @@ step "python fcntl lock on an inherited fd holds (fallback canary)" bash -c '
 # Report only: it states what this sqlite3 does, either way.
 # shellcheck disable=SC2016  # expands in the child shell, by design
 step "persistent WAL: companions left after an attached backup closes (report only)" bash -c '
-    d=$(mktemp -d); cd "$d" || exit 0
+    d=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX"); cd "$d" || exit 0
     sqlite3 live.db "PRAGMA journal_mode=WAL; CREATE TABLE t(a); INSERT INTO t VALUES(1);" >/dev/null
     sqlite3 live.db ".backup snap.db"; sqlite3 new.db "CREATE TABLE t(a);"
     sqlite3 new.db "ATTACH DATABASE '"'"'snap.db'"'"' AS pre; SELECT count(*) FROM pre.t; DETACH DATABASE pre;" >/dev/null
@@ -162,7 +162,7 @@ step "ANSI strip works on BSD sed and survives non-UTF-8 input" bash -c '
 # shellcheck disable=SC2016  # expands in the child shell, by design
 step "delta listings work with BSD find and stat" bash -c '
     source "$1/scripts/lib/wv-load-receipt.sh"; source "$1/scripts/lib/wv-delta-catalog.sh"
-    d=$(mktemp -d); mkdir -p "$d/2026-01-02" "$d/2026-01-01"
+    d=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX"); mkdir -p "$d/2026-01-02" "$d/2026-01-01"
     printf a > "$d/2026-01-02/100-b.sql"; printf bb > "$d/2026-01-01/200-a.sql"
     listing=$(wv_delta_file_listing "$d") || { echo "listing refused"; exit 1; }
     printf "%s\n" "$listing"

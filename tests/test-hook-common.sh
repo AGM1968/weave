@@ -354,7 +354,7 @@ test_pre_action_resolves_installed_libs() {
     TESTS_RUN=$((TESTS_RUN + 1))
 
     local sandbox fake_home rc
-    sandbox=$(mktemp -d)
+    sandbox=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     fake_home="$sandbox/home"
     mkdir -p "$fake_home/.config/weave/lib" "$sandbox/elsewhere"
     cp "$PROJECT_ROOT"/scripts/lib/wv-resolve-project.sh \
@@ -396,7 +396,7 @@ test_pre_action_falls_through_broken_library() {
     TESTS_RUN=$((TESTS_RUN + 1))
 
     local sandbox fake_home rc
-    sandbox=$(mktemp -d)
+    sandbox=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     fake_home="$sandbox/home"
     mkdir -p "$fake_home/.config/weave/lib" "$sandbox/hooks" "$sandbox/lib"
     cp "$PROJECT_ROOT"/scripts/lib/wv-resolve-project.sh \
@@ -445,7 +445,7 @@ test_pre_action_falls_through_broken_library() {
 test_edit_guard_fails_closed() {
     echo "-- the edit guard fails closed when it cannot run"
     local sandbox proj plain fake_home rc err
-    sandbox=$(mktemp -d)
+    sandbox=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     proj="$sandbox/proj" plain="$sandbox/plain" fake_home="$sandbox/home"
     mkdir -p "$proj/.weave" "$plain" "$fake_home/.config/weave/lib" "$sandbox/hooks" "$sandbox/lib"
     git -C "$proj" init -q

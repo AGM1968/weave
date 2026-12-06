@@ -101,6 +101,31 @@ wv_stat() {
     printf '%s\n' "$out"
 }
 
+# wv_log_rotate <path> <max-bytes> -- size-bounded rotation for an append-only
+# analytics log: past <max-bytes> the file becomes <path>.1 (one previous
+# generation kept, so the bound on disk is twice <max-bytes>). The one rule the
+# call log, the attempt journal and hook observations share (wv-5b58b5). Best
+# effort like the appends it guards: it never fails its caller, a max of 0 or
+# a non-number turns it off, and two racing rotations at worst discard one
+# generation of analytics. Never for an evidence ledger.
+wv_log_rotate() {
+    local path="$1" max="${2:-}" size
+    [ -f "$path" ] || return 0
+    size=$(wv_stat size "$path") || return 0
+    wv_log_over_bound "$size" "$max" || return 0
+    mv -f -- "$path" "$path.1" 2>/dev/null || return 0
+    return 0
+}
+
+# wv_log_over_bound <size> <max-bytes> -- true when a log of <size> bytes is
+# past its rotation bound; a max of 0 or a non-number means no bound. Lets a
+# caller that already holds the size skip a second stat.
+wv_log_over_bound() {
+    case "${2:-}" in ''|*[!0-9]*) return 1 ;; esac
+    case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$2" -gt 0 ] && [ "$1" -gt "$2" ]
+}
+
 # wv_now <ns|ms|us> [<var>] -- the wall clock now: nanoseconds, milliseconds,
 # or "<seconds>.<microseconds>" (wv-99f296). BSD date prints %N as a literal N
 # and exits 0, so date's answer is checked; when it is not a number the
@@ -126,10 +151,19 @@ _wv_clock_as() {
     esac
 }
 wv_now() {
-    local _wn_fmt _wn_t
-    case "$1" in ns) _wn_fmt=+%s%N ;; ms) _wn_fmt=+%s%3N ;; us) _wn_fmt=+%s.%6N ;; *) return 2 ;; esac
+    local _wn_fmt _wn_t _wn_ok
+    # Each unit is checked against its own shape (wv-5b58b5): one pattern for
+    # all three required 13+ digits before any dot, so every valid us reading
+    # ("<10 digits>.<6>") was rejected and re-read from the fallback clock, and
+    # a test's date stub could never steer a us stamp.
+    case "$1" in
+        ns) _wn_fmt=+%s%N _wn_ok='^[0-9]{19,}$' ;;
+        ms) _wn_fmt=+%s%3N _wn_ok='^[0-9]{13,}$' ;;
+        us) _wn_fmt=+%s.%6N _wn_ok='^[0-9]{10,}\.[0-9]{6}$' ;;
+        *) return 2 ;;
+    esac
     _wn_t=$(date "$_wn_fmt" 2>/dev/null)
-    [[ "$_wn_t" =~ ^[0-9]{13,}(\.[0-9]{6})?$ ]] || _wn_t=$(_wv_clock_as "$1") || return 1
+    [[ "$_wn_t" =~ $_wn_ok ]] || _wn_t=$(_wv_clock_as "$1") || return 1
     if [ -n "${2:-}" ]; then printf -v "$2" '%s' "$_wn_t"; else printf '%s\n' "$_wn_t"; fi
 }
 
@@ -354,6 +388,36 @@ resolve_agent_harness() {
 
     _WV_AGENT_HARNESS="$result"
     printf '%s\n' "$result"
+}
+
+# wv_telemetry_identity — set _WV_TEL_HARNESS and _WV_TEL_MODEL, the harness and
+# model fields every telemetry record carries (the call log, suite and gate
+# rows, hook observations; wv-e83476, docs/TELEMETRY-SOURCE-CONTRACT.md). This
+# is their one definition: writers read the two variables, never re-derive them.
+#   harness  resolve_agent_harness's answer, as-is (owner ruling 2026-11-28; its
+#            human-when-no-marker answer is finding wv-d0d57e), or unknown if
+#            the answer is not a plain label.
+#   model    WV_MODEL, the neutral channel a host or operator sets; unknown when
+#            unset, invalid when set to something outside the shape. Never read
+#            from a host payload or transcript, and never guessed.
+# Cached per process and not exported: a different harness started from this
+# shell must resolve itself, not inherit the parent's answer. Called directly,
+# never in $( ), so the cache survives; it writes nothing to stderr.
+wv_telemetry_identity() {
+    [ -n "${_WV_TEL_HARNESS:-}" ] && return 0
+    resolve_agent_harness >/dev/null 2>&1 || true
+    case "${_WV_AGENT_HARNESS:-}" in
+        ''|*[!a-z0-9]*) _WV_TEL_HARNESS=unknown ;;
+        *) _WV_TEL_HARNESS="${_WV_AGENT_HARNESS:0:24}" ;;
+    esac
+    if [ -z "${WV_MODEL:-}" ]; then
+        _WV_TEL_MODEL=unknown
+    elif [[ "$WV_MODEL" =~ ^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,79}$ ]]; then
+        _WV_TEL_MODEL="$WV_MODEL"
+    else
+        _WV_TEL_MODEL=invalid
+    fi
+    return 0
 }
 
 # _wv_ai_agent_label — the harness label AI_AGENT names, or nothing. Claude
@@ -667,6 +731,11 @@ read_hot_zone_owner() {
 #     repository itself was removed from a filesystem that is there);
 #   - absent under a temporary root (/tmp, /var/tmp, /dev/shm, $TMPDIR) with
 #     the whole scratch tree gone: gone;
+#   - absent inside a Weave scratch tree (<wv_scratch_root>/wv-scratch.*/, the
+#     directories wv_scratch_create makes for gate and capture runs, which
+#     hold only disposable state): gone (owner ruling 2026-11-27, wv-42cc31).
+#     Only those trees: any other path under a scratch root keeps the
+#     unmounted-disk rule;
 #   - anything else (a parent missing or empty, as an unmounted disk leaves
 #     it; an unreadable parent): unknown.
 # _hz_tmpdir_base <var> -- the temporary root named by $<var> (TMPDIR, TEMP),
@@ -682,7 +751,9 @@ _hz_tmpdir_base() {
 hot_zone_owner_state() {
     local owner parent tmp
     owner=$(read_hot_zone_owner "$1")
-    owner="${owner%/}"
+    # "/" owns the zone of calls made outside any repository (wv-ce153c);
+    # stripping its slash would read it as no owner.
+    [ "$owner" = "/" ] || owner="${owner%/}"
     if [ -z "$owner" ]; then
         printf 'unknown\tno owner recorded (.repo_root)\n'
     elif [ -d "$owner" ]; then
@@ -704,6 +775,21 @@ hot_zone_owner_state() {
                     printf 'gone\t%s was under %s and is gone\n' "$owner" "$tmp"; return 0 ;;
             esac
         done
+        # The scratch root is read from its one definition (wv-scratch.sh);
+        # when that cannot be loaded the rule does not apply and the owner
+        # stays unknown, never gone.
+        local sroot=""
+        # shellcheck source=scripts/lib/wv-scratch.sh
+        if declare -F wv_scratch_root >/dev/null 2>&1 || source "${BASH_SOURCE[0]%/*}/wv-scratch.sh" 2>/dev/null; then
+            sroot=$(wv_scratch_root 2>/dev/null) || sroot=""
+            sroot="${sroot%/}"
+        fi
+        if [ -n "$sroot" ]; then
+            case "$owner" in
+                "$sroot"/wv-scratch.*/*|"$(canonicalize_runtime_path "$sroot")"/wv-scratch.*/*)
+                    printf 'gone\t%s was in a Weave scratch tree under %s and is gone\n' "$owner" "$sroot"; return 0 ;;
+            esac
+        fi
         printf 'unknown\t%s not found, and %s is missing or empty (an unmounted disk?)\n' "$owner" "${parent:-/}"
     fi
 }
@@ -1281,11 +1367,13 @@ resolve_repo_hot_zone() {
         base_hot_zone=$(resolve_hot_zone "$repo_root") || rc=$?
     fi
 
-    if [ -n "$repo_root" ] && [ "$repo_root" != "/" ]; then
-        echo "${base_hot_zone}/$(_hot_zone_repo_hash "$repo_root")"
-    else
-        echo "$base_hot_zone"
-    fi
+    # Outside a repository (/, or the home directory rejected above) the zone is
+    # still one directory under the base, keyed as "/". The base holds zones
+    # only: a call from / used the base itself, and its database, locks and
+    # the attempt journal's per-call markers landed beside the zones, where
+    # doctor and gc read them as a zone with no owner (wv-ce153c).
+    [ -n "$repo_root" ] || repo_root="/"
+    echo "${base_hot_zone}/$(_hot_zone_repo_hash "$repo_root")"
     return "$rc"
 }
 

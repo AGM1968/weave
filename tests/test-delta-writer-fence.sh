@@ -22,7 +22,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WV="$REPO_ROOT/scripts/wv"
 
-T=$(mktemp -d)
+T=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$T"' EXIT
 export WV_CONFIG_DIR="$T/cfg"
 export WV_AGENT_ID="fence-test"
@@ -178,6 +178,88 @@ check "...and keeps the clone's edit" test "$(text_of "$N_U")" = "clone after pu
 rc=0; "$WV" sync >/dev/null 2>&1 || rc=$?
 check "after the load wv sync writes a state.sql holding both" bash -c \
     "[ $rc -eq 0 ] && grep -q 'peer node X' '$U/.weave/state.sql' && grep -q 'clone after pull' '$U/.weave/state.sql'"
+
+# ── unknown base (wv-e4f7dc) ────────────────────────────────────────────────
+# The rc.19 rollout incident (2026-11-25): persistent zones last loaded before
+# load acknowledgements existed exported over newer committed graphs, because
+# the fence read "no acknowledgement" as "nothing unloaded". An unknown base is
+# never clean (owner ruling): no acknowledgement, or a failed last load, fences.
+echo "--- unknown base ---"
+K="$T/kclone"; mkdir -p "$K"; use "$K"
+git init -q && git config user.email t@t && git config user.name t
+"$WV" init >/dev/null 2>&1
+N_K=$(add_node "fresh graph node")
+rc=0; "$WV" sync >/dev/null 2>&1 || rc=$?
+N_K2=$(add_node "second node")
+rc2=0; "$WV" sync >/dev/null 2>&1 || rc2=$?
+check "a graph created over an empty .weave/ syncs, twice, with no load" bash -c \
+    "[ $rc -eq 0 ] && [ $rc2 -eq 0 ] && grep -q 'second node' '$K/.weave/state.sql'"
+
+sqlite3 "$T/knodir.db" "CREATE TABLE nodes(id TEXT);"
+python3 "$REPO_ROOT/scripts/lib/wv-load-ack.py" fresh "$T/knodir.db" "$T/no-such/.weave" >/dev/null 2>&1
+rc=0; python3 "$REPO_ROOT/scripts/lib/wv-load-ack.py" unloaded "$T/knodir.db" "$T/no-such/.weave" >/dev/null 2>&1 || rc=$?
+check "fresh acknowledges a .weave/ that does not exist yet (wv init in a new clone)" test "$rc" -eq 0
+
+sqlite3 "$T/kfresh.db" "CREATE TABLE nodes(id TEXT);"
+out=$(python3 "$REPO_ROOT/scripts/lib/wv-load-ack.py" fresh "$T/kfresh.db" "$K/.weave" 2>&1; \
+      python3 "$REPO_ROOT/scripts/lib/wv-load-ack.py" unloaded "$T/kfresh.db" "$K/.weave" 2>&1); rc=$?
+check "fresh does not acknowledge a .weave/ that holds state: no_base_revision (4)" \
+    bash -c "[ $rc -eq 4 ] && grep -q 'was ever acknowledged' <<< \"\$1\"" _ "$out"
+
+sqlite3 "$(db)" "DROP TABLE _weave_load_ack; DROP TABLE _weave_load_ack_files; DROP TABLE _weave_load_attempt; DROP TABLE _weave_emitted_deltas;"
+cp "$K/.weave/state.sql" "$T/kbase.sql"
+d3=$(deltas)
+out=$("$WV" update "$N_K" --text="write from a pre-ack zone" 2>&1)
+check "pre-acknowledgement zone: auto_sync does not write state.sql" cmp -s "$K/.weave/state.sql" "$T/kbase.sql"
+check "...it says the base is unknown" grep -q "base is unknown" <<< "$out"
+check "...and the change is published as a delta" bash -c \
+    "comm -13 <(printf '%s\n' \"\$1\") <(find '$K/.weave/deltas' -type f | LC_ALL=C sort) | xargs -r grep -l 'pre-ack zone' | grep -q ." _ "$d3"
+rc=0; WV_FORCE_SYNC=1 "$WV" sync --force >/dev/null 2>&1 || rc=$?
+check "wv sync is refused, and --force does not bypass it" bash -c \
+    "[ $rc -ne 0 ] && cmp -s '$K/.weave/state.sql' '$T/kbase.sql'"
+"$WV" load >/dev/null 2>&1
+rc=0; "$WV" sync >/dev/null 2>&1 || rc=$?
+check "after wv load the write reaches state.sql" bash -c \
+    "[ $rc -eq 0 ] && grep -q 'write from a pre-ack zone' '$K/.weave/state.sql'"
+
+sqlite3 "$(db)" "DELETE FROM _weave_load_ack; UPDATE _weave_load_attempt SET state = 'failed', reasons = 'test: hard disposition';"
+cp "$K/.weave/state.sql" "$T/kbase2.sql"
+rc=0; out=$(WV_AUTO_SYNC=0 "$WV" update "$N_K" --text="after a failed load" 2>&1 && "$WV" sync 2>&1) || rc=$?
+check "failed last load: wv sync refused, naming the load's reasons" bash -c \
+    "[ $rc -ne 0 ] && grep -q 'test: hard disposition' <<< \"\$1\" && cmp -s '$K/.weave/state.sql' '$T/kbase2.sql'" _ "$out"
+"$WV" load >/dev/null 2>&1
+rc=0; "$WV" sync >/dev/null 2>&1 || rc=$?
+check "...and a load that completes clears it" bash -c \
+    "[ $rc -eq 0 ] && grep -q 'after a failed load' '$K/.weave/state.sql'"
+
+# ── export content guard, at any size (wv-e4f7dc) ───────────────────────────
+# A ratio floor sees neither a swapped-out node nor an undone close: the
+# incident's 3-over-3 export. The committed state is made ahead of the zone
+# by hand, the way a snapshot-only commit leaves it.
+echo "--- content guard ---"
+N_C=$(add_node "to be closed")
+"$WV" update "$N_C" --status=done >/dev/null 2>&1
+"$WV" sync >/dev/null 2>&1
+cp "$K/.weave/state.sql" "$T/kc.sql"
+grep -F -- "INSERT INTO nodes VALUES('$N_K2'" "$T/kc.sql" | sed "s/'$N_K2'/'wv-c0ffee'/" >> "$K/.weave/state.sql"
+cp "$K/.weave/state.sql" "$T/kc-ahead.sql"
+rc=0; out=$(WV_AUTO_SYNC=0 "$WV" update "$N_K" --text="content guard edit" 2>&1 && "$WV" sync 2>&1) || rc=$?
+check "a dump dropping a committed node without a tombstone is refused" bash -c \
+    "[ $rc -ne 0 ] && grep -q 'dropped_committed' <<< \"\$1\" && cmp -s '$K/.weave/state.sql' '$T/kc-ahead.sql'" _ "$out"
+rc=0; WV_FORCE_SYNC=1 "$WV" sync >/dev/null 2>&1 || rc=$?
+check "...WV_FORCE_SYNC=1 overrides it" test "$rc" -eq 0
+
+sqlite3 "$(db)" "UPDATE nodes SET status = 'todo', updated_at = '2000-01-01 00:00:00' WHERE id = '$N_C';"
+cp "$K/.weave/state.sql" "$T/kc2.sql"
+rc=0; out=$("$WV" sync 2>&1) || rc=$?
+check "a dump reverting a committed close with an older row is refused" bash -c \
+    "[ $rc -ne 0 ] && grep -q 'reverted_close' <<< \"\$1\" && cmp -s '$K/.weave/state.sql' '$T/kc2.sql'" _ "$out"
+"$WV" load >/dev/null 2>&1
+"$WV" update "$N_C" --status=todo >/dev/null 2>&1
+"$WV" delete "$N_K2" --force >/dev/null 2>&1
+rc=0; "$WV" sync >/dev/null 2>&1 || rc=$?
+check "negative control: a real reopen and a real delete sync" bash -c \
+    "[ $rc -eq 0 ] && ! grep -qF -- \"INSERT INTO nodes VALUES('$N_K2'\" '$K/.weave/state.sql'"
 
 echo ""
 echo "$pass/$run passed"

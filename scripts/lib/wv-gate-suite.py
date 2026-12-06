@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shlex
 import shutil
 import stat
@@ -95,6 +96,35 @@ def run(command: list[str], cwd: Path, env: dict[str, str], *, capture: bool = F
     return result.stdout.strip() if capture else ""
 
 
+def private_values(paths: list[str], work: Path) -> dict[str, str]:
+    """The variables the backend itself gives every frozen suite."""
+    return {
+        "PATH": os.pathsep.join(paths), "HOME": str(work / "home"),
+        "XDG_CONFIG_HOME": str(work / "config"), "XDG_CACHE_HOME": str(work / "cache"),
+        "TMPDIR": str(work / "tmp"),
+        "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath",
+        "GIT_CONFIG_VALUE_0": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CEILING_DIRECTORIES": str(work),
+        "WV_TEST_MODE": "1",
+        "WV_TEST_HOT_ZONE_ROOT": str(work / "hotzones"),
+        "WV_CONFIG_DIR": str(work / "weave-config"),
+        "WV_TEST_SUITE": "1", "WV_CALL_SOURCE": "test",
+    }
+
+
+# Passed to a suite but never hashed: each changes between a plan and its run
+# without changing a result. MANPATH: macOS rewrites it between the hook's plan
+# and the suite's re-description (Mac run 44910307265; Apple's /usr/bin shims
+# inject variables into children), and it reaches only man(1) (wv-fec472).
+VOLATILE_ENV = frozenset({"_", "PWD", "OLDPWD", "SHLVL", "MANPATH", "WV_GATE_ID", "WV_GATE_PHASE",
+                          "WV_GATE_EXECUTION_MODE", "WV_GATE_TREE", "WV_GATE_BASE", "WV_GATE_POOL_TAG"})
+# What a strict environment (an environment `keep` list) keeps without a
+# declaration: the backend's own variables, the volatile ones, and the two the
+# gate worker sets for every suite (wv-gate-pool.sh _pc_suite_worker).
+ENGINE_ENV = frozenset(private_values([], Path())) | VOLATILE_ENV | {"WV_GATE_CONTEXT", "PYTHONDONTWRITEBYTECODE"}
+
+
 def private_environment(repo: Path, work: Path) -> dict[str, str]:
     """Own Git, graph and filesystem state; toolchain settings belong to policy."""
     env = dict(os.environ)
@@ -109,19 +139,7 @@ def private_environment(repo: Path, work: Path) -> dict[str, str]:
         path = Path(entry).resolve()
         if not path.is_relative_to(repo):
             paths.append(str(path))
-    env.update({
-        "PATH": os.pathsep.join(paths), "HOME": str(work / "home"),
-        "XDG_CONFIG_HOME": str(work / "config"), "XDG_CACHE_HOME": str(work / "cache"),
-        "TMPDIR": str(work / "tmp"),
-        "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath",
-        "GIT_CONFIG_VALUE_0": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_GLOBAL": "/dev/null",
-        "GIT_CEILING_DIRECTORIES": str(work),
-        "WV_TEST_MODE": "1",
-        "WV_TEST_HOT_ZONE_ROOT": str(work / "hotzones"),
-        "WV_CONFIG_DIR": str(work / "weave-config"),
-        "WV_TEST_SUITE": "1", "WV_CALL_SOURCE": "test",
-    })
+    env.update(private_values(paths, work))
     for name in ("home", "config", "cache", "tmp", "weave-config"):
         (work / name).mkdir()
     return env
@@ -169,7 +187,10 @@ def policy_for(path: Path | None, suite: str, document: dict[str, Any] | None = 
         for key in ("executor", "history"):
             if key in entry:
                 merged[key] = entry[key]
-    return legacy_suite(merged, suite, catalog, catalog_hash)
+    result = legacy_suite(merged, suite, catalog, catalog_hash)
+    # Declared on the suite itself, not inherited from the default (key v2).
+    result["history_declared"] = "history" in policy.get("suites", {}).get(suite, {})
+    return result
 
 
 def legacy_suite(entry: dict[str, Any], suite: str, catalog: dict[str, Any], catalog_hash: str) -> dict[str, Any]:
@@ -258,8 +279,8 @@ def string_map(value: Any, label: str) -> dict[str, str]:
 
 def environment_policy(value: Any) -> dict[str, Any]:
     """Toolchain isolation settings are explicit protected data."""
-    value = declaration_fields(value, {"unset", "set", "inherit", "path_markers"}, "environment")
-    for field in ("unset", "path_markers"):
+    value = declaration_fields(value, {"unset", "keep", "set", "inherit", "path_markers"}, "environment")
+    for field in ("unset", "keep", "path_markers"):
         declaration_list(value.get(field, []), f"environment {field}")
     for field in ("set", "inherit"):
         string_map(value.get(field, {}), f"environment {field}")
@@ -372,6 +393,7 @@ def declaration_policy(document: Any, catalog_path: Path | None = None) -> dict[
             raise SuiteError(f"unsupported history declaration for {suite}")
         if legacy:
             policy["suites"][suite] = legacy_suite(expanded, suite, catalog, catalog_hash)
+            policy["suites"][suite]["history_declared"] = "history" in entry
         else:
             declaration_list(expanded["executor"], "suite executor")
             selected = entry.get("recipes", [])
@@ -380,7 +402,8 @@ def declaration_policy(document: Any, catalog_path: Path | None = None) -> dict[
                     raise SuiteError(f"recipe {name} requires an earlier selected recipe")
             policy["suites"][suite] = {"tools": sorted(set(["bash", "git"] + shared_tools + expanded["tools"])),
                 "recipes": [recipes[name] for name in selected], "executor": expanded["executor"],
-                "history": expanded["history"], "environment": settings, "commands": aliases}
+                "history": expanded["history"], "history_declared": "history" in entry,
+                "environment": settings, "commands": aliases}
     return policy
 
 
@@ -490,7 +513,11 @@ def frozen_maps(repo: Path, revisions: list[str],
 
 def routed_inputs(repo: Path, tree: str, base: str, changed: set[str],
                   env: dict[str, str], work: Path) -> dict[str, set[str]]:
-    """Resolve frozen changed inputs with the gate's existing suite router."""
+    """Route frozen paths with the gate's existing suite router: {suite: paths}.
+
+    Key v2 asks it about every path of the tree outside graph state, to test
+    whether a declared scope covers every route to its suite.
+    """
     routed: dict[str, set[str]] = {}
     if changed:
         if any("\n" in path for path in changed):
@@ -514,22 +541,87 @@ _impact_suites_for_files --routes "$@"
     return routed
 
 
-def suite_inputs(suite: str, policy: dict[str, Any], entries: dict[str, str], changed: set[str],
-                 maps: list[tuple[str | None, configparser.ConfigParser]],
-                 routed: dict[str, set[str]]) -> set[str]:
-    """Combine scoped source inputs with mandatory dependency and build inputs."""
-    scopes = [(conf.get("inputs", suite) or "").split() for _, conf in maps
-              if conf.has_option("inputs", suite) and conf.get("inputs", suite) is not None]
-    paths = set(changed)
-    if scopes:
-        paths = {path for path in changed
-                 if any(fnmatchcase(path, glob) or (glob.endswith("/") and path.startswith(glob))
-                        for scope in scopes for glob in scope)
-                 or path in routed.get(suite, set())}
-    paths.add(suite)
-    paths.update(recipe_inputs(policy, entries))
-    return paths
+# The graph's operational state (wv-checkpoint-ci.sh WV_GRAPH_STATE_PATHS):
+# a sync commit changes only these. A suite's key holds them only when the
+# suite reads them; configuration under .weave/ (the map, provisioning) stays.
+GRAPH_STATE_PATHS = (".weave/state.sql", ".weave/nodes.jsonl", ".weave/edges.jsonl", ".weave/deltas",
+                     ".weave/trails.md", ".weave/breadcrumbs.md", ".weave/runtime.md",
+                     ".weave/quality-adjudications.jsonl")
+# Conservative readers, matched in the suite and every tests/ file it names.
+# Each fails wide: a match keeps the base commit, or graph state, in the key.
+HISTORY_READ = re.compile(
+    r'gate-base\.sh|WV_GATE_BASE|\bgit\b[^\n]*\b(log|rev-list|merge-base|blame|describe|reflog|show-branch'
+    r'|cherry)\b|HEAD[~^]|HEAD:|@\{u\}|\bgit\b[^\n]*\bdiff\b[^\n]*HEAD|git -C "?\$\{?(ROOT|REPO_ROOT|REPO)\b')
+GRAPH_READ = re.compile(
+    r'\.weave/(state\.sql|nodes\.jsonl|edges\.jsonl|deltas|trails\.md|breadcrumbs\.md|runtime\.md'
+    r'|quality-adjudications\.jsonl)|(\bcd|WV_PROJECT_DIR=|-C) *"?\$\{?(ROOT|REPO_ROOT)\}?"?(\s|;|\)|$)')
+# A frozen suite runs inside the snapshot with no WV_HOT_ZONE, WV_DB or
+# WV_PROJECT_DIR (private_environment), so a bare wv call there resolves the
+# snapshot as its project and may load its graph state without naming it. A
+# suite that invokes wv reads graph state unless it isolates its own graph.
+WV_CALL = re.compile(r'(^|[\s;|&(`$])("?\$\{?WV\}?"?|wv|"?\$\{?ROOT\}?/scripts/wv"?|\./scripts/wv)\s+[a-z]',
+                     re.MULTILINE)
+WV_ISOLATED = re.compile(r'WV_HOT_ZONE=|WV_DB=|export WV_HOT_ZONE|fixtures/|lib/wv-test-env|setup\.sh')
+NAMED_TESTS_FILE = re.compile(r'tests/[A-Za-z0-9_./-]+\.(?:sh|py|bash)')
 
+
+def is_graph_state(path: str) -> bool:
+    """Whether a path is the graph's operational state, not configuration."""
+    return any(path == prefix or path.startswith(prefix + "/") for prefix in GRAPH_STATE_PATHS)
+
+
+def tree_digest(entries: dict[str, str], graph_state: bool) -> str:
+    """One digest of every tree entry, with or without graph state."""
+    hasher = hashlib.sha256()
+    for path in sorted(entries):
+        if graph_state or not is_graph_state(path):
+            hasher.update(f"{path}\0{entries[path]}\n".encode())
+    return hasher.hexdigest()
+
+
+def suite_reads(repo: Path, suite: str, entries: dict[str, str], env: dict[str, str]) -> tuple[bool, bool]:
+    """Whether the suite, or a tests/ file it names, reads history or graph state.
+
+    Read from the frozen tree's blobs. A suite the tree lacks or cannot be read
+    counts as reading both.
+    """
+    entry = entries.get(suite)
+    if not entry:
+        return True, True
+    texts = [run(["git", "cat-file", "blob", entry.split()[-1]], repo, env, capture=True)]
+    for named in sorted(set(NAMED_TESTS_FILE.findall(texts[0])) - {suite}):
+        if named in entries:
+            texts.append(run(["git", "cat-file", "blob", entries[named].split()[-1]], repo, env, capture=True))
+    text = "\n".join(texts)
+    graph = bool(GRAPH_READ.search(text)) or (bool(WV_CALL.search(text)) and not WV_ISOLATED.search(text))
+    return bool(HISTORY_READ.search(text)), graph
+
+
+def _covered(path: str, scopes: list[list[str]]) -> bool:
+    return any(fnmatchcase(path, glob) or (glob.endswith("/") and path.startswith(glob)) or path == glob
+               for scope in scopes for glob in scope)
+
+
+def declared_scope(suite: str, maps: list[tuple[str | None, configparser.ConfigParser]]) -> list[list[str]]:
+    """The suite's [inputs] globs in each frozen map; empty when it declares none."""
+    return [(conf.get("inputs", suite) or "").split() for _, conf in maps
+            if conf.has_option("inputs", suite) and conf.get("inputs", suite) is not None]
+
+
+def input_scope(suite: str, entries: dict[str, str], maps: list[tuple[str | None, configparser.ConfigParser]],
+                routed: dict[str, set[str]]) -> set[str] | None:
+    """The tree paths a complete declared [inputs] scope covers, or None for the whole tree.
+
+    A scope is complete only when it covers every path the gate's router
+    routes to the suite, scanners and defaults included; the router is asked,
+    not re-implemented. A route outside the scope would enter the key only
+    while it changed, which is unsound once that change is committed.
+    """
+    scopes = declared_scope(suite, maps)
+    # The suite's own file routes to it and is always an input; it needs no cover.
+    if not scopes or not all(_covered(path, scopes) for path in routed.get(suite, set()) - {suite}):
+        return None
+    return {path for path in entries if _covered(path, scopes)}
 
 def recipe_inputs(policy: dict[str, Any], entries: dict[str, str]) -> set[str]:
     """Every declared pattern must acquire regular blobs from the frozen tree."""
@@ -554,11 +646,22 @@ def substitute(value: str, root: Path, work: Path) -> str:
 
 
 def configured_environment(policy: dict[str, Any], env: dict[str, str], root: Path, work: Path) -> dict[str, str]:
-    """Apply protected environment data identically during planning and execution."""
+    """Apply protected environment data identically during planning and execution.
+
+    With a `keep` list the environment is strict (L1, owner ruling 3 on
+    wv-4a6d5e): a suite sees only the kept patterns, the engine's own
+    variables and the declared set/inherit ones, so no undeclared variable
+    can change a result without changing the key. Without one, every
+    inherited variable passes and is hashed, as before.
+    """
     result = dict(env)
     config = policy["environment"]
+    keep = config.get("keep")
     for key in list(result):
         if any(fnmatchcase(key, pattern) for pattern in config.get("unset", [])):
+            del result[key]
+        elif keep is not None and key not in ENGINE_ENV and not any(
+                fnmatchcase(key, pattern) for pattern in keep):
             del result[key]
     markers = config.get("path_markers", [])
     result["PATH"] = os.pathsep.join(path for path in result["PATH"].split(os.pathsep)
@@ -569,47 +672,66 @@ def configured_environment(policy: dict[str, Any], env: dict[str, str], root: Pa
     return result
 
 
+def invoking_digests(paths: list[str], scripts: Path, entries: dict[str, str],
+                     authority_entries: dict[str, str], lane_path: str | None,
+                     authority: str) -> dict[str, Any]:
+    """Key each invoking file as the code this pass runs has it.
+
+    A scripts/ file is hashed from the running copy. A file outside scripts/
+    is never in that copy: it is read from the tree whose copy this pass uses,
+    the candidate's for the lane judging that file and the authority's
+    otherwise, and a declared file that tree lacks refuses the plan rather
+    than keying as absent in both passes (wv-f098ab).
+    """
+    invoking: dict[str, Any] = {}
+    for path in paths:
+        if path.startswith("scripts/"):
+            actual = scripts / path.removeprefix("scripts/")
+            invoking[path] = digest(actual) if actual.is_file() else None
+        elif path == lane_path:
+            entry = entries.get(path)
+            invoking[path] = {"tree_entry": entry} if entry else {"deleted_in": "candidate"}
+        elif path in authority_entries:
+            invoking[path] = {"tree_entry": authority_entries[path]}
+        else:
+            raise SuiteError(f"invoking file {path} is declared by the gate role contract but absent "
+                             f"from the authority tree {authority}")
+    return invoking
+
+
 def describe(args: argparse.Namespace, env: dict[str, str], work: Path) -> dict[str, Any]:
     """Freeze a reuse plan before installing anything; legacy keys cannot match.
 
-    Content scopes describe subject inputs, not history independence. History
-    is conservative by default; only protected policy can opt a suite out.
-    Enforcement is keyed by content, not a graph-only commit's tree identity.
+    Key v2 (L1, decision wv-bc53ce): a suite is keyed by the content of its
+    whole input set in the frozen tree, by blob id, never by the base commit
+    or by which paths changed, so the same inputs give the same key at any
+    base. The input set is a declared [inputs] scope that covers every route
+    to the suite, else the whole tree; graph state only for a suite that
+    reads it. History (the base commit) is in the key only for a suite that
+    reads it, declares it, or runs under an executor whose reads cannot be
+    scanned. How suites run is keyed by the invoking files, the backend, the
+    policy, the tools and the environment.
     """
     repo = args.repo.resolve()
     tree = run(["git", "rev-parse", f"{args.tree}^{{tree}}"], repo, env, capture=True)
     authority = args.authority or args.base or tree
     base = args.base or run(["git", "hash-object", "-t", "tree", "/dev/null"], repo, env, capture=True)
-    upstream = subprocess.run(["git", "rev-parse", "--verify", "@{u}"], cwd=repo, env=env,
-                              check=False, capture_output=True, text=True)
-    input_base = base
-    if args.base and upstream.returncode == 0:
-        input_base = run(["git", "merge-base", args.base, upstream.stdout.strip()], repo, env, capture=True)
     entries = tree_entries(repo, tree, env)
-    previous = tree_entries(repo, input_base, env)
-    changed = {path for path in entries.keys() | previous.keys() if entries.get(path) != previous.get(path)}
     maps = frozen_maps(repo, [tree, base], env)
     authority_entries = tree_entries(repo, authority, env)
     roles_entry = authority_entries.get("scripts/hooks/gate-roles.json")
     roles: dict[str, list[str]] = {"enforcement": ["scripts/"], "invoking": []}
     if roles_entry:
         roles = json.loads(run(["git", "cat-file", "blob", roles_entry.split()[-1]], repo, env, capture=True))
-    enforcement = {path: entry for path, entry in authority_entries.items()
-                   if any(path == prefix.rstrip("/") or path.startswith(prefix.rstrip("/") + "/")
-                          for prefix in roles["enforcement"])}
     scripts = Path(__file__).resolve().parents[1]
-    routed = routed_inputs(repo, tree, base, changed, env, work)
-    invoking = {}
-    for path in roles["invoking"]:
-        actual = scripts / path.removeprefix("scripts/") if path.startswith("scripts/") else scripts.parent / path
-        invoking[path] = digest(actual) if actual.is_file() else None
-    # MANPATH: macOS rewrites it between the hook's plan and the suite's
-    # re-description (Mac run 44910307265; Apple's /usr/bin shims inject
-    # variables into children), and it reaches only man(1) (wv-fec472).
-    volatile = {"_", "PWD", "OLDPWD", "SHLVL", "MANPATH", "WV_GATE_ID", "WV_GATE_PHASE",
-                "WV_GATE_EXECUTION_MODE", "WV_GATE_TREE", "WV_GATE_BASE", "WV_GATE_POOL_TAG"}
-    common = {"execution_mode": "frozen", "input_base": input_base, "maps": [entry for entry, _ in maps],
-              "enforcement": enforcement, "invoking": invoking,
+    whole = {graph: tree_digest(entries, graph) for graph in (False, True)}
+    # The router runs only when a selected suite declares a scope to test.
+    routed: dict[str, set[str]] = {}
+    if any(declared_scope(suite, maps) for suite in args.command):
+        routed = routed_inputs(repo, tree, base, {path for path in entries if not is_graph_state(path)}, env, work)
+    invoking = invoking_digests(roles["invoking"], scripts, entries, authority_entries,
+                                args.lane_path, authority)
+    common = {"execution_mode": "frozen", "maps": [entry for entry, _ in maps], "invoking": invoking,
               "router_sha256": digest(scripts / "cmd/wv-cmd-graph.sh"),
               "backend": digest(Path(__file__)), "platform": [platform.system(), platform.machine()],
               "context": os.environ.get("WV_GATE_CONTEXT", "precommit")}
@@ -621,21 +743,56 @@ def describe(args: argparse.Namespace, env: dict[str, str], work: Path) -> dict[
             continue
         execution_env = configured_environment(policy, env, work / "tree", work)
         environment = {key: value.replace(str(work), "<private>")
-                       for key, value in execution_env.items() if key not in volatile}
+                       for key, value in execution_env.items() if key not in VOLATILE_ENV}
         tools = {name: tool_identity(name, execution_env, work) for name in policy["tools"]}
-        paths = suite_inputs(suite, policy, entries, changed, maps, routed)
-        identity = dict(common, policy=policy, tools=tools,
+        reads_history, reads_graph = suite_reads(repo, suite, entries, env)
+        scope = input_scope(suite, entries, maps, routed)
+        if scope is None:
+            # The whole tree is one digest, not a listing: 25k entries per suite.
+            inputs: dict[str, Any] = {"tree_sha256": whole[reads_graph], "graph_state": reads_graph}
+            extra = {suite} | recipe_inputs(policy, entries)
+            inputs["also"] = {path: entries.get(path) for path in sorted(extra)}
+        else:
+            paths = scope | {suite} | recipe_inputs(policy, entries)
+            inputs = {path: entries.get(path) for path in sorted(paths)}
+        keeps_history = policy["history"] == "base" and (
+            policy.get("history_declared", False) or reads_history or bool(policy["executor"]))
+        identity = dict(common, key_version=2, policy=policy, tools=tools,
                         environment_sha256=hashlib.sha256(json.dumps(environment, sort_keys=True).encode()).hexdigest(),
-                        inputs={path: entries.get(path) for path in sorted(paths)},
-                        history=args.base if policy["history"] == "base" else None)
+                        inputs=inputs, history=args.base if keeps_history else None,
+                        timeout=args.timeout)
         if args.mode == "auto":
             identity["declaration"] = args.declaration["declaration"]
-        key = "snapshot-v1:" + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+        key = "snapshot-v2:" + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         # Per-variable digests sit beside the key, not in it: a plan-mismatch
         # refusal can name the variable without writing its value (wv-fec472).
         plans[suite] = {"key": key, "identity": identity, "environment": {
-            name: hashlib.sha256(value.encode()).hexdigest()[:16] for name, value in sorted(environment.items())}}
+            name: hashlib.sha256(value.encode()).hexdigest()[:16] for name, value in sorted(environment.items())},
+            "declaration": declaration_digest(suite, policy, maps)}
     return {"tree": tree, "base": args.base, "authority": authority, "suites": plans}
+
+
+DECLARATION_DIGEST_VERSION = 1
+
+
+def declaration_digest(suite: str, policy: dict[str, Any],
+                       maps: list[tuple[str | None, configparser.ConfigParser]]) -> str:
+    """The suite's own declaration, the namespace P3 revocations live under (wv-d16d45).
+
+    Covers the suite's effective provisioning policy and its declared [inputs]
+    patterns as written, or an explicit whole-tree default when it declares
+    none. Never the provisioning file as a whole (another suite's edit must not
+    release this suite's revocation), never the catalog digest every policy
+    carries, and never the files the patterns currently match (a new file
+    inside a declared directory is not a declaration change). Beside the key,
+    not in it: adding it changes no key.
+    """
+    scopes = declared_scope(suite, maps)
+    body = {"version": DECLARATION_DIGEST_VERSION, "suite": suite,
+            "policy": {name: value for name, value in policy.items() if name != "catalog_sha256"},
+            "inputs": sorted(sorted(scope) for scope in scopes) if scopes else "whole-tree"}
+    digest_hex = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+    return f"declaration-v{DECLARATION_DIGEST_VERSION}:{digest_hex}"
 
 
 def snapshot(repo: Path, tree: str, base: str | None, root: Path, env: dict[str, str]) -> None:
@@ -953,7 +1110,180 @@ def execute_frozen(args: argparse.Namespace, policy: dict[str, Any], env: dict[s
     command = with_bash([substitute(value, root, work) for value in policy["executor"]] or ["bash", str(root / suite)],
                         env)
     command += suite_args
-    return subprocess.run(command, cwd=root, env=env, check=False).returncode
+    # Popen then wait, as subprocess.run does, so launched is set only once
+    # the process exists: a spawn failure raises here and is a setup failure.
+    process = subprocess.Popen(command, cwd=root, env=env)  # pylint: disable=consider-using-with
+    args.launched = True
+    try:
+        returncode = process.wait()
+    except BaseException:  # as subprocess.run does: never leave the suite running
+        process.kill()
+        process.wait()
+        raise
+    write_completion(args, {"phase": "completed", "launched": True, "returncode": returncode, "key": key,
+                            "context": identity["context"]})
+    return returncode
+
+
+def write_completion(args: argparse.Namespace, record: dict[str, Any]) -> None:
+    """The runner's half of P3 completion evidence (wv-7a1ec8), written by rename.
+
+    Written only after the observation it reports: a suite's actual return, or
+    a refusal before launch. The pre-run provenance file is not this record and
+    is never read as one. returncode is the suite's own status (negative: the
+    signal that ended it), never a supervisor's. Best effort: a failed write
+    leaves no record, which the classifier reads as unknown, not as a pass, and
+    never changes the status the runner returns.
+    """
+    if args.completion is None:
+        return
+    # The identity the frozen plan names (describe, above): the tree resolved
+    # to its tree id, and the effective authority, which defaults to the base
+    # and then the tree. A tree that does not resolve is recorded as given.
+    tree = args.tree
+    try:
+        resolved = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{args.tree}^{{tree}}"],
+                                  cwd=args.repo.resolve(), check=False, text=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        tree = resolved.stdout.strip() if resolved.returncode == 0 and resolved.stdout.strip() else args.tree
+    except OSError:
+        pass
+    body = {"version": COMPLETION_VERSION, "suite": (args.command or [None])[0], "tree": tree,
+            "base": args.base, "authority": args.authority or args.base or tree, "key": None, **record}
+    body.setdefault("context", os.environ.get("WV_GATE_CONTEXT", "precommit"))
+    tmp = args.completion.with_name(args.completion.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(body, sort_keys=True) + "\n")
+        tmp.replace(args.completion)
+    except OSError as error:
+        print(f"Weave snapshot: cannot write completion evidence: {error}", file=sys.stderr)
+
+
+COMPLETION_VERSION = 1
+OUTCOME_VERSION = 1
+INTERRUPTED = ("timeout", "cancelled", "not_started", "refused", "launch_failed")
+IDENTITY = ("suite", "tree", "base", "authority", "context", "key")
+NULLABLE = {"base", "key"}  # an unborn base and a run without a frozen plan are real nulls
+
+
+def read_record(path: Path | None) -> tuple[dict[str, Any] | None, str]:
+    """A completion or outcome record: (record, "") or (None, why it is absent)."""
+    if path is None or not path.exists():
+        return None, "absent"
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, ValueError) as error:
+        return None, f"unreadable: {error}"
+    return (record, "") if isinstance(record, dict) else (None, "unreadable: not an object")
+
+
+def integer(value: Any) -> bool:
+    """A JSON integer: bool is an int in Python, and false must not stand for 0."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def outcome_problem(outcome: dict[str, Any]) -> str:
+    """Why a supervisor record cannot be trusted, or "" when it can."""
+    if not integer(outcome.get("version")) or outcome["version"] != OUTCOME_VERSION:
+        return f"unsupported supervisor record version {outcome.get('version')!r}"
+    if outcome.get("observed") not in ("exited", *INTERRUPTED):
+        return f"unknown supervisor observation {outcome.get('observed')!r}"
+    if not integer(outcome.get("status")):
+        return f"supervisor status {outcome.get('status')!r} is not an integer"
+    return ""
+
+
+def completion_problem(completion: dict[str, Any]) -> str:
+    """Why a runner record cannot be trusted, or "" when it can."""
+    if not integer(completion.get("version")) or completion["version"] != COMPLETION_VERSION:
+        return f"unsupported completion version {completion.get('version')!r}"
+    for name in IDENTITY:
+        if name not in completion:
+            return f"completion has no {name}"
+        value = completion[name]
+        if not (isinstance(value, str) and value) and not (value is None and name in NULLABLE):
+            return f"completion {name} {value!r} is not a valid identity value"
+    if completion.get("phase") not in ("completed", "setup") or not isinstance(completion.get("launched"), bool):
+        return "completion has no valid phase and launched flag"
+    if completion["phase"] == "completed" and (completion["launched"] is not True
+                                               or not integer(completion.get("returncode"))):
+        return "a completed record needs launched true and an integer returncode"
+    return ""
+
+
+def classify_completion(outcome: dict[str, Any] | None, completion: dict[str, Any] | None,
+                        expect: dict[str, Any], why: str = "") -> dict[str, Any]:
+    """pass, fail, inconclusive or pending, from evidence and never from a status number.
+
+    outcome is the supervisor's record of what ended the command; completion is
+    the runner's record of the suite's own return, or of a refusal before
+    launch. expect is the full execution identity the caller authorizes
+    (IDENTITY; base and key may be null, and a null is compared, never assumed):
+    leaving any of it out is a caller error, not a match. Only a supported,
+    well-formed pair for a suite that launched, returned normally and matches
+    expect, with the supervisor's status equal to the suite's return, is pass
+    or fail. Anything the supervisor ended (deadline, cancellation, a stop
+    before launch, a refused or failed launch) and any missing, unreadable,
+    unsupported, malformed or contradicting evidence is inconclusive; no
+    supervisor record at all is pending: the observer cannot tell a run in
+    progress from one killed before it wrote (wv-7a1ec8, repaired wv-2b5481).
+    """
+    missing = [name for name in IDENTITY if name not in expect]
+    if missing:
+        raise ValueError(f"classification needs the full expected identity; missing {', '.join(missing)}")
+    if outcome is None:
+        return {"outcome": "pending", "reason": f"no supervisor record ({why or 'absent'})"}
+    problem = outcome_problem(outcome)
+    if problem:
+        return {"outcome": "inconclusive", "reason": problem}
+    observed = outcome["observed"]
+    if observed in INTERRUPTED:
+        detail = {"timeout": f"deadline {outcome.get('deadline_s')}s",
+                  "cancelled": f"signal {outcome.get('signal')}"}.get(observed, "")
+        return {"outcome": "inconclusive", "reason": observed + (f" ({detail})" if detail else "")}
+    if completion is None:
+        return {"outcome": "inconclusive", "reason": "no runner completion: the runner ended before publishing"}
+    problem = completion_problem(completion)
+    if problem:
+        return {"outcome": "inconclusive", "reason": problem}
+    for name in IDENTITY:
+        if completion[name] != expect[name]:
+            return {"outcome": "inconclusive",
+                    "reason": f"completion names {name}={completion[name]!r}, expected {expect[name]!r}"}
+    if completion["phase"] == "setup":
+        return {"outcome": "inconclusive", "reason": f"setup failed before launch: {completion.get('reason', '')}"}
+    returncode = completion["returncode"]
+    if returncode < 0:
+        return {"outcome": "inconclusive", "reason": f"suite ended by signal {-returncode}"}
+    if outcome["status"] != returncode:
+        return {"outcome": "inconclusive",
+                "reason": f"supervisor status {outcome['status']} disagrees with suite return {returncode}"}
+    return {"outcome": "pass" if returncode == 0 else "fail", "reason": f"suite returned {returncode}"}
+
+
+def classify_main(argv: list[str]) -> int:
+    """wv-gate-suite.py classify --outcome P --completion P --expect-NAME V (all of IDENTITY): one JSON line.
+
+    Every expected identity field is required; the value "null" stands for a
+    JSON null, accepted only where IDENTITY allows one (base, key). An
+    unauthorised omission exits 2 and classifies nothing.
+    """
+    parser = argparse.ArgumentParser(prog="wv-gate-suite.py classify")
+    parser.add_argument("--outcome", type=Path, required=True)
+    parser.add_argument("--completion", type=Path, required=True)
+    for name in IDENTITY:
+        parser.add_argument(f"--expect-{name}", required=True)
+    args = parser.parse_args(argv)
+    expect: dict[str, Any] = {}
+    for name in IDENTITY:
+        value = getattr(args, f"expect_{name}")
+        if value == "null" and name not in NULLABLE:
+            parser.error(f"--expect-{name} cannot be null")
+        expect[name] = None if value == "null" else value
+    outcome, why = read_record(args.outcome)
+    completion, _ = read_record(args.completion)
+    print(json.dumps(classify_completion(outcome, completion, expect, why), sort_keys=True))
+    return 0
 
 
 def main() -> int:
@@ -963,6 +1293,7 @@ def main() -> int:
     parser.add_argument("--tree", required=True)
     parser.add_argument("--base")
     parser.add_argument("--authority")
+    parser.add_argument("--lane-path", help="the gate file the calling candidate lane judges as staged")
     parser.add_argument("--mode", choices=("frozen", "checkout", "auto"), default="frozen")
     parser.add_argument("--declarations", action="store_true")
     parser.add_argument("--describe", action="store_true")
@@ -970,14 +1301,26 @@ def main() -> int:
     parser.add_argument("--policy", type=Path)
     parser.add_argument("--work", type=Path)
     parser.add_argument("--provenance", type=Path)
+    # The bound the gate runs the suite under, in seconds: part of the key, so
+    # a green under one bound never stands for a run under another.
+    parser.add_argument("--timeout", type=int)
     parser.add_argument("--artifact-cache", type=Path,
                         default=Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "weave/artifacts")
+    # P3 completion evidence (wv-7a1ec8): where to record the suite's actual
+    # return, or a refusal before launch. Absent, nothing is written.
+    parser.add_argument("--completion", type=Path)
     parser.add_argument("command", nargs="*")
+    if sys.argv[1:2] == ["classify"]:
+        return classify_main(sys.argv[2:])
     args = parser.parse_args()
+    args.launched = False
     try:
         return execute(args)
     except (SuiteError, OSError, ValueError, KeyError, configparser.Error, subprocess.CalledProcessError) as error:
         print(f"Weave snapshot refused: {error}", file=sys.stderr)
+        if not args.launched:
+            # Same status 1 as a red suite, so only this record tells them apart.
+            write_completion(args, {"phase": "setup", "launched": False, "reason": str(error)[:500]})
         return 1
 
 

@@ -272,6 +272,7 @@ cmd_unlink() {
 
     shift 2 || {
         echo -e "${RED}Error: usage: wv unlink <from-id> <to-id> --type=<type>${NC}" >&2
+        wv_call_reason invalid_argument
         return 1
     }
 
@@ -289,6 +290,7 @@ cmd_unlink() {
     if [ -z "$from" ] || [ -z "$to" ] || [ -z "$edge_type" ]; then
         echo -e "${RED}Error: from, to, and --type are required${NC}" >&2
         echo -e "Usage: wv unlink <from-id> <to-id> --type=<type>" >&2
+        wv_call_reason invalid_argument
         return 1
     fi
 
@@ -304,6 +306,7 @@ cmd_unlink() {
     count=$(db_query "SELECT COUNT(*) FROM edges WHERE source='$from' AND target='$to' AND type='$edge_type';") || return 1
     if [ "$count" = "0" ]; then
         echo -e "${RED}Error: edge $from --[$edge_type]--> $to not found${NC}" >&2
+        wv_call_reason not_found
         return 1
     fi
 
@@ -810,21 +813,22 @@ cmd_path() {
     fi
 
     # Recursive CTE for ancestry chain (with cycle detection and depth limit)
-    # Uses ',id,' delimited path to prevent substring false-matches (wv-77cd fix)
+    # (id, depth) walk, nodes joined once (wv-e2f447): a per-path walk
+    # enumerates every path. The node itself stays last, at depth 0.
     local query="
-        WITH RECURSIVE ancestry AS (
-            SELECT id, text, 0 as depth, ',' || id || ',' as path
-            FROM nodes WHERE id = '$id'
+        WITH RECURSIVE ancestry(id, depth) AS (
+            SELECT '$id', 0
             UNION
-            SELECT n.id, n.text, a.depth + 1, a.path || n.id || ','
-            FROM nodes n
-            JOIN edges e ON e.source = n.id
+            SELECT e.source, a.depth + 1
+            FROM edges e
             JOIN ancestry a ON e.target = a.id
-            WHERE e.type = 'blocks'
-              AND a.depth < 100
-              AND instr(a.path, ',' || n.id || ',') = 0
+            WHERE e.type = 'blocks' AND a.depth < 100
         )
-        SELECT DISTINCT id, text FROM ancestry ORDER BY depth DESC;
+        SELECT n.id, n.text
+        FROM (SELECT id, CASE WHEN id = '$id' THEN 0 ELSE MAX(depth) END AS depth
+              FROM ancestry GROUP BY id) d
+        JOIN nodes n ON n.id = d.id
+        ORDER BY d.depth DESC, n.id;
     "
 
     if [ "$format" = "chain" ]; then
@@ -866,8 +870,9 @@ _context_gather_quality() {
     local quality_json='{"code_quality":[],"quality_as_of":null}'
 
     # Source 1: commits whose message references this node ID
+    # -z: line mode quoted a non-ASCII path, a name no file has (wv-b2293f).
     local touched_files
-    touched_files=$(git log --all --grep="$id" --name-only --format="" 2>/dev/null | sort -u)
+    touched_files=$(git log -z --all --grep="$id" --name-only --format="" 2>/dev/null | wv_nul_to_lines | sort -u || true)
 
     # Source 2: commits stored in node metadata (from onboarding / plan-agent enrichment)
     local meta_commits
@@ -883,7 +888,7 @@ _context_gather_quality() {
     if [ -n "$meta_commits" ] && [ "$meta_commits" != "null" ]; then
         local commit_files
         commit_files=$(echo "$meta_commits" | jq -r '.[]' 2>/dev/null | while IFS= read -r sha; do
-            git show --name-only --format="" "$sha" 2>/dev/null
+            git show -z --name-only --format="" "$sha" 2>/dev/null | wv_nul_to_lines
         done | sort -u)
         if [ -n "$commit_files" ]; then
             touched_files=$(printf '%s\n%s' "$touched_files" "$commit_files" | sort -u | grep -v '^$')
@@ -967,34 +972,44 @@ cmd_context() {
     mkdir -p "$cache_dir"
     local cache_file="$cache_dir/${id}-${mode}-v4.json"
 
-    # Check cache validity (invalidate on edge changes or node updates)
-    if [ -f "$cache_file" ]; then
-        # Get cache timestamp
-        local cache_time
-        cache_time=$(wv_stat mtime "$cache_file")
-
-        # Get latest edge change time affecting this node
-        local edge_time
-        edge_time=$(db_query "
-            SELECT MAX(CAST(strftime('%s', updated_at) AS INTEGER))
-            FROM (
-                SELECT updated_at FROM nodes WHERE id='$id'
-                UNION ALL
-                SELECT n.updated_at FROM edges e JOIN nodes n ON (n.id = e.source OR n.id = e.target)
-                WHERE e.source = '$id' OR e.target = '$id'
-            );
-        " 2>/dev/null || echo "0")
-        edge_time="${edge_time:-0}"
-
+    # A guard pack is a subset of the discover, execute and full packs, whose
+    # contradictions and blockers it reads. A fresh one of those (wv bootstrap
+    # warms discover) answers the guard warm; only when none is fresh does it
+    # build its own lean pack. The guard is then never colder than it was when
+    # it asked for the default pack (wv-56d7cc).
+    local _ctx_candidates=("$cache_file")
+    if [ "$mode" = guard ]; then
+        local _ctx_m
+        for _ctx_m in discover execute full; do
+            _ctx_candidates+=("$cache_dir/${id}-${_ctx_m}-v4.json")
+        done
+    fi
+    local _ctx_cand edge_time="" cache_time
+    for _ctx_cand in "${_ctx_candidates[@]}"; do
+        [ -f "$_ctx_cand" ] || continue
+        cache_time=$(wv_stat mtime "$_ctx_cand")
+        # Latest change to this node or a neighbour; asked once, for every candidate.
+        if [ -z "$edge_time" ]; then
+            edge_time=$(db_query "
+                SELECT MAX(CAST(strftime('%s', updated_at) AS INTEGER))
+                FROM (
+                    SELECT updated_at FROM nodes WHERE id='$id'
+                    UNION ALL
+                    SELECT n.updated_at FROM edges e JOIN nodes n ON (n.id = e.source OR n.id = e.target)
+                    WHERE e.source = '$id' OR e.target = '$id'
+                );
+            " 2>/dev/null || echo "0")
+            edge_time="${edge_time:-0}"
+        fi
         # Valid only if STRICTLY newer than any edge/node change: both clocks are
         # whole seconds, so a change in the same second as the cache write is
         # indistinguishable from one before it, and ">=" served the pre-change
         # pack -- a removed contradiction kept denying edits (wv-228099).
         if [ "$cache_time" -gt "$edge_time" ]; then
-            cat "$cache_file"
+            cat "$_ctx_cand"
             return 0
         fi
-    fi
+    done
 
     # Get node details
     local node_json
@@ -1061,32 +1076,34 @@ cmd_context() {
     # Get ancestors (walk blocks + implements chains with cycle detection and depth limit)
     # blocks: source=blocker → target=blocked (walk from blocked to blocker)
     # implements: source=child → target=parent (walk from child to parent)
-    # Uses ',id,' delimited path to prevent substring false-matches (wv-77cd fix)
+    # wv-e2f447: the walk carries (id, depth) only and joins nodes once. A
+    # per-path walk (',id,' path string) enumerated every path: 44668 rows for
+    # 91 ancestors, each carrying text and metadata, 10-12 s uncached, which
+    # overran the edit guard's budget after every write. UNION dedups
+    # (id, depth), so rows stay under ancestors x depth limit and a cycle ends
+    # at the limit. Order is the deepest walk per ancestor, roots first.
     local ancestors_json
     ancestors_json=$(db_query_json "
-        WITH RECURSIVE ancestry AS (
-            SELECT id, text, status, metadata, 0 as depth, ',' || id || ',' as path
-            FROM nodes WHERE id = '$id'
+        WITH RECURSIVE ancestry(id, depth) AS (
+            SELECT '$id', 0
             UNION
             -- Walk blocks edges: blocker (source) → blocked (target)
-            SELECT n.id, n.text, n.status, n.metadata, a.depth + 1, a.path || n.id || ','
-            FROM nodes n
-            JOIN edges e ON e.source = n.id
+            SELECT e.source, a.depth + 1
+            FROM edges e
             JOIN ancestry a ON e.target = a.id
-            WHERE e.type = 'blocks'
-              AND a.depth < 100
-              AND instr(a.path, ',' || n.id || ',') = 0
+            WHERE e.type = 'blocks' AND a.depth < 100
             UNION
             -- Walk implements edges: child (source) → parent (target)
-            SELECT n.id, n.text, n.status, n.metadata, a.depth + 1, a.path || n.id || ','
-            FROM nodes n
-            JOIN edges e ON e.target = n.id
+            SELECT e.target, a.depth + 1
+            FROM edges e
             JOIN ancestry a ON e.source = a.id
-            WHERE e.type = 'implements'
-              AND a.depth < 100
-              AND instr(a.path, ',' || n.id || ',') = 0
+            WHERE e.type = 'implements' AND a.depth < 100
         )
-        SELECT DISTINCT id, text, status, json(metadata) as metadata FROM ancestry WHERE depth > 0 ORDER BY depth DESC;
+        SELECT n.id, n.text, n.status, json(n.metadata) AS metadata
+        FROM (SELECT id, MAX(depth) AS depth FROM ancestry
+              WHERE depth > 0 AND id != '$id' GROUP BY id) d
+        JOIN nodes n ON n.id = d.id
+        ORDER BY d.depth DESC, n.id;
     ")
     ancestors_json="${ancestors_json:-[]}"
 
@@ -1137,14 +1154,14 @@ cmd_context() {
     # always null — every pitfall rendered with pitfall: null.
     local pitfalls_json
     pitfalls_json=$(db_query_json "
-        WITH RECURSIVE node_neighborhood AS (
-            SELECT id, ',' || id || ',' as path, 0 as depth
+        WITH RECURSIVE node_neighborhood(id, depth) AS (
+            SELECT id, 0
             FROM nodes WHERE id = '$id'
             UNION
-            SELECT n.id, a.path || n.id || ',', a.depth + 1
+            -- (id, depth) only, no path string (wv-e2f447): same 4-hop set
+            SELECT n.id, a.depth + 1
             FROM nodes n
             JOIN node_neighborhood a ON a.depth < 4
-              AND instr(a.path, ',' || n.id || ',') = 0
             WHERE n.id IN (
                 SELECT e.target FROM edges e WHERE e.source = a.id
                 UNION ALL
@@ -1175,10 +1192,13 @@ cmd_context() {
     ")
     contradictions_json="${contradictions_json:-[]}"
 
-    # discover mode: skip quality (expensive; rarely needed for planning)
+    # discover mode: skip quality (expensive; rarely needed for planning).
+    # guard mode (wv-56d7cc): the edit guard reads only blockers and
+    # contradictions, so it skips quality and the discovery block below, which
+    # took 2.9 s of a 4.2 s cold pack against the guard's 7 s budget.
     local quality_json='{"code_quality":[],"quality_as_of":null}'
     local skip_quality=false
-    [ "$mode" = "discover" ] && skip_quality=true
+    [ "$mode" = "discover" ] || [ "$mode" = "guard" ] && skip_quality=true
 
     # Get code quality data for files touched by this node (execute/full only)
     if [ "$skip_quality" = false ]; then
@@ -1196,7 +1216,7 @@ cmd_context() {
     # Compose Context Pack with field cleanup and limits (per proposal lines 222-237)
     # discover: cap ancestors at 5
     local _discover_mode="false"
-    [ "$mode" = "discover" ] && _discover_mode="true"
+    [ "$mode" = "discover" ] || [ "$mode" = "guard" ] && _discover_mode="true"
 
     # wv-5850d4: payloads reach jq through files, never argv. A single --argjson
     # string over MAX_ARG_STRLEN (131072 on Linux) makes execve fail with E2BIG
@@ -1570,7 +1590,7 @@ cmd_tree() {
     # Text output: indented tree
     # Use ASCII unit separator (0x1F) instead of pipe — node text can contain '|'
     local prev_root=""
-    db_ensure
+    wv_require_graph || return 1
     sqlite3 -batch -cmd ".timeout 5000" -separator $'\x1f' "$WV_DB" "$query" | while IFS=$'\x1f' read -r id text status node_type depth root_id hidden_children; do
         # Look up target_version from metadata for epic nodes
         local target_version=""
@@ -1629,24 +1649,32 @@ cmd_tree() {
 # prefixes ending in / (src/ = suite). Exact and matching pattern entries are
 # unioned so adding a more-specific row cannot remove a broader safety suite.
 # A `* = suite` entry, or bare suite tokens under a `[default]` section, sets a
-# fail-safe default used after explicit mappings and the naming heuristic.
-# Falls back to naming-convention heuristic when conf is absent or a file
-# has no explicit/glob mapping:
-#   scripts/cmd/wv-cmd-<X>.sh  →  tests/test-<X>.sh
-#   scripts/lib/*.sh or scripts/wv  →  tests/run-all.sh
+# fail-safe default used after explicit mappings. There is no naming-convention
+# fallback: a file no row, pattern or default routes selects nothing, and the
+# gate says so (wv-e08e5a).
 # Bare suite paths under a `[heavy]` section mark the push tier (wv-862ac0):
 # routing is unchanged, but each suite is emitted with "tier":"heavy" or
 # "light", and the pre-commit gate leaves heavy suites to the pre-push gate.
 # Prices each suite with _suite_cost_estimates, the gate's own estimate.
 # Outputs JSON: [{"name":"test-X.sh","last_cost_s":N|null,"tier":"light|heavy",
-# "declared":true|false}, ...]. declared: a map row, pattern, [default] or
-# [scanners] entry selected it, so the suite is an obligation; false: only the
-# naming heuristic or a changed suite's own run did (wv-fb861c).
+# "declared":true|false,"reasons":[...]}, ...].
+# reasons (wv-2e152e): every rule that selected the suite, never empty, as
+# {rule, match, maps}: rule is row (an exact map row; match is its path),
+# pattern (a glob or directory-prefix row; match is the key), scanner
+# ([scanners]; match is the scope glob), default ([default] or '* ='),
+# or changed-suite (the suite itself changed); maps names the map(s) the rule
+# came from by repository path or <rev>:path, absent for changed-suite, the one
+# rule no map holds. Bounded
+# by the rules that fired, not the files: --routes is the file view.
+# declared is derived from reasons, never kept beside them: true when a map
+# rule (row, pattern, scanner, default) selected the suite, so it is an
+# obligation; false when only the changed suite's own run did, a suggestion
+# (wv-fb861c).
 # An [inputs] section ("suite = glob ...") is skipped here: it declares a
 # suite's complete input scope for result reuse, not a route (wv-f0bcc4).
 # With --unmatched first (wv impact --suites --unmatched, wv-da768b), prints
 # {"suites":[...],"unmatched":[...]} instead: the same suites beside the given
-# files no map row, pattern, heuristic, [default] or [scanners] entry routes.
+# files no map row, pattern, [default] or [scanners] entry routes.
 # With --routes first, prints the route table instead: one "<file>\t<suite>"
 # line per route, so a caller can invert it into each suite's inputs
 # (wv test-status --inputs, wv-cb4913). One router, two views.
@@ -1703,8 +1731,25 @@ _suite_cost_estimates() {
             | select(.value > 0)] | from_entries' <<< "$hist"
 }
 
+# _impact_reason_add <rule> <match> <map> <suites> — records, once, one
+# "suite<TAB>rule<TAB>match<TAB>map" line per suite token in the caller's _rsn,
+# using its _rsn_seen to drop repeats (wv-2e152e). <suites> is split like the
+# router's own loops.
+_impact_reason_add() {
+    local _rule=$1 _match=$2 _src=$3 _t _line
+    # The working-tree map by its repository path, not this machine's.
+    [ -z "${REPO_ROOT:-}" ] || _src=${_src#"$REPO_ROOT/"}
+    for _t in $4; do
+        _line="${_t}"$'\t'"${_rule}"$'\t'"${_match}"$'\t'"${_src}"
+        [ -z "${_rsn_seen[$_line]+x}" ] || continue
+        _rsn_seen["$_line"]=1
+        _rsn+="$_line"$'\n'
+    done
+}
+
 _impact_suites_for_files() {
-    local _routes_only=false _with_unmatched=false
+    local _routes_only=false _with_unmatched=false _rsn=""
+    local -A _rsn_seen=()
     if [ "${1:-}" = "--routes" ]; then _routes_only=true; shift; fi
     if [ "${1:-}" = "--unmatched" ]; then _with_unmatched=true; shift; fi
     if [ $# -eq 0 ]; then
@@ -1739,7 +1784,7 @@ _impact_suites_for_files() {
         done
     else
         # A conf that exists but cannot be read is a failure, not an absent
-        # conf: the naming heuristic would route fewer suites than the conf
+        # conf: an absent conf routes fewer suites than the conf
         # says, and every gate would take that narrower set for the answer
         # (wv-cf48a9). A dangling symlink, or a .weave/ that cannot be
         # searched, is unavailable too, never absent (wv-b02828).
@@ -1752,7 +1797,7 @@ _impact_suites_for_files() {
     fi
 
     # _covered: a file some map routes to at least one suite (wv-da768b).
-    declare -A _seen=() _heavy_maps=() _declared=() _covered=()
+    declare -A _seen=() _heavy_maps=() _covered=()
     local _mi _nmaps=${#_map_texts[@]}
     for _mi in "${!_map_texts[@]}"; do
         _conf_text=${_map_texts[$_mi]}
@@ -1769,8 +1814,8 @@ _impact_suites_for_files() {
         local _default_suites=""
         # [scanners] (wv-b21ca8): a suite that scans a whole tree, with the globs
         # it scans. Additive: after a file resolves as usual, [default] included,
-        # every scanner whose scope matches it is added, so no row, heuristic or
-        # fail-safe changes. One registry, not a row per scanned file.
+        # every scanner whose scope matches it is added, so no row or fail-safe
+        # changes. One registry, not a row per scanned file.
         local _scan_suites=() _scan_scopes=()
         declare -A _heavy=()
         if [ -n "$_conf_text" ]; then
@@ -1830,17 +1875,17 @@ _impact_suites_for_files() {
 
         # Collect matched suites (deduped). Exact and every matching glob/prefix
         # entry are unioned, plus a changed test suite itself unless its own exact
-        # row says otherwise; only a file with no match uses the naming
-        # heuristic, then [default] as the fail-safe.
+        # row says otherwise; only a file with no match uses [default], the
+        # fail-safe.
         local _h
         for _h in "${!_heavy[@]}"; do _heavy_maps["$_h"]=$(( ${_heavy_maps[$_h]:-0} + 1 )); done
         for f in "$@"; do
-            # decl: what the map itself selects (rows, patterns, [default],
-            # [scanners]); the naming heuristic and a changed suite's own run
-            # are suggestions, not obligations (R3, wv-fb861c).
-            local suites="" decl=""
+            # Each rule records why it selected its suites; declared is derived
+            # from those reasons after the loop (R3, wv-fb861c; wv-2e152e).
+            local suites=""
             if [ -n "${_fmap[$f]+x}" ]; then
-                suites="${_fmap[$f]}"; decl="$suites"
+                suites="${_fmap[$f]}"
+                _impact_reason_add row "$f" "$map_conf" "${_fmap[$f]}"
             fi
             # Glob/prefix keys — union all matching patterns, including when an
             # exact row exists. This is the monotonic routing invariant.
@@ -1849,13 +1894,15 @@ _impact_suites_for_files() {
                 local _pk="${_pat_keys[$_i]}"
                 if [[ "$_pk" == */ ]]; then
                     if [[ "$f" == "$_pk"* ]]; then
-                        suites="${suites:+$suites }${_pat_vals[$_i]}"; decl="${decl:+$decl }${_pat_vals[$_i]}"
+                        suites="${suites:+$suites }${_pat_vals[$_i]}"
+                        _impact_reason_add pattern "$_pk" "$map_conf" "${_pat_vals[$_i]}"
                     fi
                 else
                     # unquoted RHS is intentional: glob-match the conf key
                     # shellcheck disable=SC2053
                     if [[ "$f" == $_pk ]]; then
-                        suites="${suites:+$suites }${_pat_vals[$_i]}"; decl="${decl:+$decl }${_pat_vals[$_i]}"
+                        suites="${suites:+$suites }${_pat_vals[$_i]}"
+                        _impact_reason_add pattern "$_pk" "$map_conf" "${_pat_vals[$_i]}"
                     fi
                 fi
             done
@@ -1864,21 +1911,18 @@ _impact_suites_for_files() {
             # another suite drives (wv-a8ab96).
             if [[ "$f" == tests/test-*.sh && -z "${_fmap[$f]+x}" ]]; then
                 suites="${suites:+$suites }$f"
+                _impact_reason_add changed-suite "$f" "" "$f"
             fi
-            if [ -z "$suites" ]; then
-                # Naming-convention heuristic (Weave's own layout)
-                case "$f" in
-                    scripts/cmd/wv-cmd-*.sh)
-                        local base; base=$(basename "$f" .sh)
-                        suites="tests/test-${base#wv-cmd-}.sh" ;;
-                    scripts/lib/*.sh | scripts/wv)
-                        suites="tests/test-hooks.sh tests/test-graph.sh" ;;
-                    scripts/hooks/*)
-                        suites="tests/test-hooks.sh" ;;
-                esac
-            fi
+            # No naming heuristic: routing is what the map declares. One keyed on
+            # Weave's own layout (scripts/lib, scripts/hooks, scripts/cmd) took
+            # precedence over a consumer's [default], suggested suites the
+            # consumer lacks, and the pool dropped them, so nothing ran
+            # (wv-e08e5a). The builder's map routes every one of those files.
             # Fail safe: a configured [default] suite beats running nothing
-            [ -z "$suites" ] && suites="$_default_suites" && decl="$_default_suites"
+            if [ -z "$suites" ] && [ -n "$_default_suites" ]; then
+                suites="$_default_suites"
+                _impact_reason_add default "[default]" "$map_conf" "$_default_suites"
+            fi
             # Tree-wide scanners whose scope covers this file (wv-b21ca8)
             local _si _scope _scopes
             for _si in "${!_scan_suites[@]}"; do
@@ -1890,7 +1934,8 @@ _impact_suites_for_files() {
                     # unquoted RHS is intentional: glob-match the scope
                     # shellcheck disable=SC2053
                     if [[ "$f" == $_scope ]]; then
-                        suites="${suites:+$suites }${_scan_suites[$_si]}"; decl="${decl:+$decl }${_scan_suites[$_si]}"
+                        suites="${suites:+$suites }${_scan_suites[$_si]}"
+                        _impact_reason_add scanner "$_scope" "$map_conf" "${_scan_suites[$_si]}"
                         break
                     fi
                 done
@@ -1901,7 +1946,6 @@ _impact_suites_for_files() {
                 _seen["$s"]=1
                 _covered["$f"]=1
             done
-            for s in $decl; do _declared["$s"]=1; done
         done
     done
     [ "$_routes_only" = true ] && return 0
@@ -1911,14 +1955,13 @@ _impact_suites_for_files() {
     local first=true
     local suite suite_esc
     for suite in "${!_seen[@]}"; do
-        local tier=light declared=false
+        local tier=light
         [ "${_heavy_maps[$suite]:-0}" -eq "$_nmaps" ] && tier=heavy
-        [ -n "${_declared[$suite]+x}" ] && declared=true
         # Inside printf's arguments a failed escape would emit "name":"" with
         # status 0, a suite no gate can run (wv-3e6d45, wv-cf48a9).
         suite_esc=$(wv_json_escape "$suite") || return 1
         [ "$first" = "true" ] || out+=','
-        out+=$(printf '{"name":"%s","last_cost_s":null,"tier":"%s","declared":%s}' "$suite_esc" "$tier" "$declared")
+        out+=$(printf '{"name":"%s","last_cost_s":null,"tier":"%s"}' "$suite_esc" "$tier")
         first=false
     done
     out+=']'
@@ -1927,7 +1970,28 @@ _impact_suites_for_files() {
         _est=$(_suite_cost_estimates)
         # One estimate per measured suite, growing with the catalogue: a file,
         # not argv, where E2BIG would fail the selection (wv-200d36).
-        out=$(jq -c --slurpfile e <(printf '%s' "$_est") 'map(.last_cost_s = ($e[0][.name] // null))' <<< "$out") || return 1
+        # Reasons travel as a file too, one line per suite and rule. Grouped
+        # per suite by (rule, match); two maps (--map-rev) holding the same
+        # rule give one reason naming both. declared is read off the reasons
+        # here and nowhere else (wv-2e152e).
+        out=$(jq -c --slurpfile e <(printf '%s' "$_est") --rawfile r <(printf '%s' "$_rsn") '
+            ($r | split("\n") | map(select(. != "") | split("\t"))
+             | group_by(.[0])
+             | map({key: .[0][0], value: (group_by([.[1], .[2]]) | map(
+                    {"rule": .[0][1], "match": .[0][2]}
+                    + ((map(.[3]) | map(select(. != "")) | unique) as $m
+                       | if ($m | length) > 0 then {"maps": $m} else {} end)))})
+             | from_entries) as $rs
+            | map(.last_cost_s = ($e[0][.name] // null)
+                  | .reasons = ($rs[.name] // [])
+                  | .declared = any(.reasons[]; .rule == "row" or .rule == "pattern"
+                                    or .rule == "scanner" or .rule == "default"))
+            | map({name, last_cost_s, tier, declared, reasons})' <<< "$out") || return 1
+        # A suite with no reason is a router defect, never a silent selection.
+        if ! jq -e 'all(.[]; (.reasons | length) > 0)' <<< "$out" >/dev/null; then
+            echo "wv: impact: a selected suite has no recorded reason: $(jq -r '[.[] | select((.reasons | length) == 0) | .name] | join(", ")' <<< "$out")" >&2
+            return 1
+        fi
     fi
     if [ "$_with_unmatched" != true ]; then
         echo "$out"
@@ -2051,6 +2115,14 @@ cmd_impact() {
             --quality)      include_quality=true ;;
             --files=*)
                 IFS=',' read -ra file_seeds <<< "${1#*=}" ;;
+            --files0-from=*)
+                # NUL-separated paths, for callers holding git -z output: any
+                # path, a comma or a non-ASCII byte included (wv-b2293f).
+                local _imp_f0="${1#*=}" _imp_p
+                [ -r "$_imp_f0" ] || { echo -e "${RED}Error: --files0-from cannot read '$_imp_f0'${NC}" >&2; return 1; }
+                while IFS= read -r -d '' _imp_p || [ -n "$_imp_p" ]; do
+                    [ -z "$_imp_p" ] || file_seeds+=("$_imp_p")
+                done < "$_imp_f0" ;;
             --map-rev=*)
                 [ -n "${1#*=}" ] || { echo -e "${RED}Error: --map-rev needs a revision${NC}" >&2; return 1; }
                 _IMPACT_MAP_REVS+=("${1#*=}") ;;
@@ -2082,7 +2154,7 @@ cmd_impact() {
 
     # Resolve file seeds → node IDs (merged with any explicit ID seeds)
     if [ "${#file_seeds[@]}" -gt 0 ]; then
-        db_ensure
+        wv_require_graph || return 1
         local file_nodes
         file_nodes=$(_impact_nodes_for_files "$include_done" "${file_seeds[@]}")
         while IFS= read -r nid; do
@@ -2164,7 +2236,7 @@ cmd_impact() {
         return 1
     fi
 
-    db_ensure
+    wv_require_graph || return 1
 
     # Resolve aliases and validate each seed
     local resolved_seeds=()
@@ -2500,7 +2572,7 @@ cmd_discover() {
         return 1
     fi
 
-    db_ensure
+    wv_require_graph || return 1
 
     local sid
     sid=$(resolve_id "$id") || return 1
@@ -2908,7 +2980,7 @@ _impact_walk() {
     local output_done_filter="AND status != 'done'"
     [ "$include_done" = "true" ] && output_done_filter=""
 
-    db_ensure
+    wv_require_graph || return 1
 
     sqlite3 -batch -cmd ".timeout 5000" "$WV_DB" <<SQL
 CREATE TEMP TABLE _iw_seeds (id TEXT PRIMARY KEY);

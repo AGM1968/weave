@@ -60,7 +60,8 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/src"
 # shellcheck source=tests/lib/copy-tracked.sh
 source "$PROJECT_ROOT/tests/lib/copy-tracked.sh"
-copy_tracked "$PROJECT_ROOT" "$tmp/src" || { echo "could not copy the tracked tree into $tmp/src"; exit 1; }
+# Install never reads graph deltas, ~90% of the tracked files (wv-383313).
+copy_tracked "$PROJECT_ROOT" "$tmp/src" ':!.weave/deltas' || { echo "could not copy the tracked tree into $tmp/src"; exit 1; }
 git -C "$tmp/src" init -q
 PROJECT_ROOT="$tmp/src"
 cd "$PROJECT_ROOT"

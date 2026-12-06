@@ -14,7 +14,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPLAY="$ROOT/scripts/lib/wv-delta-v2-replay.py"
 OP="$ROOT/tests/fixtures/ipc/v1/durability/delta-operation-v2.json"
 
-TMP=$(mktemp -d)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 DB="$TMP/empty.db"
 sqlite3 "$DB" 'SELECT 1;' >/dev/null

@@ -27,7 +27,7 @@ mkdir -p "$T/home" "$T/bin" "$T/lib" "$T/config/skills"
 mkdir -p "$T/src"
 # shellcheck source=tests/lib/copy-tracked.sh
 source "$ROOT/tests/lib/copy-tracked.sh"
-copy_tracked "$ROOT" "$T/src" || exit 1
+copy_tracked "$ROOT" "$T/src" ':!.weave/deltas' || exit 1  # install never reads graph deltas (wv-383313)
 git -C "$T/src" init -q || exit 1
 ROOT="$T/src"
 SK="$T/config/skills"

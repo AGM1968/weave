@@ -479,7 +479,7 @@ echo "== a wall clock that steps back mid-call (wv-4eba65)"
 # A shim date whose +%s%3N goes backwards on every call, as a runner clock
 # stepped back by NTP did on ubuntu-26.04: the old wall-clock duration came out
 # negative and the attempt-journal schema refused it.
-SHIM="$(mktemp -d)"
+SHIM="$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")"
 cat > "$SHIM/date" <<'SH'
 #!/usr/bin/env bash
 if [ "${1:-}" = "+%s%3N" ]; then

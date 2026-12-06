@@ -1,0 +1,85 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "suite-cost",
+  "shape": "unknown-vs-zero-suite-cost",
+  "summary": "One node whose routed suites were measured at zero seconds and one whose source set no route maps; unknown is never shown as zero.",
+  "provenance": {
+    "observed": "2026-09-10",
+    "nodes": [
+      "wv-c918c4"
+    ],
+    "note": "unmapped_test_cost diagnostic"
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-26",
+    "basis": "judge panel 180935b26 (docs/findings/judge-queue-labels-s0-2026-11-26) and owner rulings on Q5, Q8"
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    },
+    "test_cost": {
+      "wv-0c001": {
+        "state": "measured",
+        "seconds": 0
+      },
+      "wv-0c002": {
+        "state": "unmapped"
+      }
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-0c001",
+        "text": "fix: adjust a message",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-0c002",
+        "text": "fix: adjust an unmapped script",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      }
+    ],
+    "edges": []
+  },
+  "expected": {
+    "wv-0c001": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "test_cost": {
+        "state": "measured",
+        "seconds": 0
+      }
+    },
+    "wv-0c002": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "caveats": [
+        "unmapped_test_cost"
+      ],
+      "test_cost": {
+        "state": "unknown"
+      }
+    }
+  }
+}

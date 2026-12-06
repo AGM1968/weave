@@ -158,10 +158,11 @@ _hc_wv_refuse_late() {
     _hc_observe edit_guard_judged_in_time deny
     cat >&2 <<EOF
 🛑 Weave edit guard could not judge this edit in time: ${_HC_WV_WAITED:-wv} was
-still waiting on the graph after the guard's ${WV_PTU_WAIT_BUDGET_MS:-7000} ms budget
-(another wv process holds it: a load, sync, migration or gate).
-The edit is refused rather than admitted unchecked. Retry it once that work
-finishes; wv status shows when the graph answers again (wv-3a8c06).
+still waiting after the guard's ${WV_PTU_WAIT_BUDGET_MS:-7000} ms budget. Either another
+wv process holds the graph (a load, sync, migration or gate) or the answer was
+slow on a busy machine; the guard cannot tell which (wv-56d7cc).
+The edit is refused rather than admitted unchecked. Retry it; wv status shows
+when the graph answers again (wv-3a8c06).
 EOF
     return 2
 }
@@ -604,7 +605,9 @@ _hc_check_context_pack() {
     fi
 
     local _hc_rc=0
-    _hc_wv context "$node_id" --json || _hc_rc=$?
+    # --mode=guard: the pack without discovery and quality, which this guard
+    # never reads (wv-56d7cc).
+    _hc_wv context "$node_id" --json --mode=guard || _hc_rc=$?
     [ "$_hc_rc" -ne 124 ] || { _hc_wv_refuse_late; return 2; }
     _HC_CONTEXT_PACK=""
     [ "$_hc_rc" -ne 0 ] || _HC_CONTEXT_PACK="$_HC_WV_OUT"

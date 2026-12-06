@@ -113,7 +113,7 @@ print(' '.join(names))
 }
 
 if [ "$CHECK_ONLY" = true ]; then
-    tmp=$(mktemp)
+    tmp=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     trap 'rm -f "$tmp"' EXIT
     emit "$tmp"
     if ! cmp -s "$tmp" "$GENERATED"; then

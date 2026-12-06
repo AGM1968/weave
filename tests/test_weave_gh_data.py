@@ -222,6 +222,12 @@ class TestGetWeaveNodes:
                   "metadata": {"gh_issue": bad}}, "wv-abc1: gh_issue is")
                 for bad in _BAD_GH_ISSUES
             ],
+            # wv-edfa89: a malformed priority read as a silent 2.
+            *[
+                ({"id": "wv-abc1", "text": "x", "status": "todo",
+                  "metadata": {"priority": bad}}, "wv-abc1: priority is")
+                for bad in ("high", "3", 7, True)
+            ],
             ("wv-abc1", "row is str"),
         ],
     )

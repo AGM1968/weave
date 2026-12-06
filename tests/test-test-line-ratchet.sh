@@ -17,7 +17,7 @@ check() {
     else echo "  ✗ $1"; echo "      expected '$2', got '$3'"; fi
 }
 
-TMP=$(mktemp -d)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
 cd "$TMP" || exit 1

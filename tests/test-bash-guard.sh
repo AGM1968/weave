@@ -27,16 +27,20 @@ tail -n +2 "$MASTER" > "$T/guard"   # the block every entry point carries
 # targets — the executed bash entry points: tracked, a bash shebang, and
 # executable or a git hook or a scaffold template; sourced modules (scripts/lib,
 # scripts/cmd), tests, frozen records and generated projections are not.
+# One awk pass applies the path and mode tests, so only the candidates have a
+# first line read, with the read builtin: forking sed for every tracked file
+# (23k, mostly .weave/) cost ~50 s of a 51 s suite and kept it off most
+# routes (wv-a27fe0).
 targets() {
-    git -C "$ROOT" ls-files -s | while read -r mode _ _ path; do
-        case "$path" in
-            tests/*|docs/*|evidence/*|patches/*|scripts/prose_rule_study/*|scripts/lib/*|scripts/cmd/*|.agents/*|.claude/skills/*|archive/*) continue ;;
-        esac
+    local path first
+    git -C "$ROOT" ls-files -s | awk '
+        { path = substr($0, index($0, "\t") + 1) }
+        path ~ /^(tests|docs|evidence|patches|scripts\/prose_rule_study|scripts\/lib|scripts\/cmd|\.agents|\.claude\/skills|archive)\// { next }
+        $1 == "100755" || path ~ /^scripts\/hooks\/[^\/]+\.sh$/ || path ~ /^templates\/.*\.template$/ { print path }' |
+    while IFS= read -r path; do
         [ -f "$ROOT/$path" ] || continue
-        first=$(sed -n 1p "$ROOT/$path"); [[ "$first" =~ ^\#!.*bash ]] || continue
-        if [ "$mode" = 100755 ] || [[ "$path" =~ ^scripts/hooks/[^/]+\.sh$ ]] || [[ "$path" =~ ^templates/.*\.template$ ]]; then
-            echo "$path"
-        fi
+        first=""; IFS= read -r first < "$ROOT/$path" || true
+        [[ "$first" =~ ^\#!.*bash ]] && echo "$path"
     done
 }
 
@@ -89,6 +93,28 @@ chmod +x "$T/probe"
 out=$(printf 'from stdin\n' | WV_TEST_MODE=1 WV_TEST_BASH_TOO_OLD=1 "$T/probe" a 'b c' 2>&1)
 check "a re-executed script keeps its arguments and stdin, and clears the marker" "unset|2|a b c"$'\n'"from stdin" "$out"
 
+echo "python helpers start a bash >= 4 (wv-586cc3, wv-d1b24a)"
+# tests/lib/wv_bash.py is the one resolver the Python helpers use. A bash that
+# reports major version 3 first on PATH, or named by WV_BASH, stands in for
+# macOS's /bin/bash 3.2 and must be passed over.
+mkdir -p "$T/old"
+printf '%s\n' '#!/bin/sh' 'echo 3' > "$T/old/bash"; chmod +x "$T/old/bash"
+resolve='import sys; sys.path.insert(0, sys.argv[1]); import wv_bash; print(wv_bash.modern_bash()); print(wv_bash.system_path())'
+out=$(PATH="$T/old:$PATH" python3 -I -c "$resolve" "$ROOT/tests/lib" 2>&1)
+first=$(sed -n 1p <<< "$out")
+check "a bash 3 first on PATH is passed over" "no" "$([ "$first" = "$T/old/bash" ] && echo yes || echo no)"
+major=$("$first" -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null)
+check "the resolved bash is 4 or newer" "yes" "$([ "${major:-0}" -ge 4 ] 2>/dev/null && echo yes || echo no)"
+check "the fixed PATH puts the resolved bash's directory first" "${first%/*}:/usr/local/bin:/usr/bin:/bin" "$(sed -n 2p <<< "$out")"
+out=$(WV_BASH="$T/old/bash" python3 -I -c "$resolve" "$ROOT/tests/lib" 2>&1)
+check "WV_BASH naming a bash 3 is passed over too" "no" "$([ "$(sed -n 1p <<< "$out")" = "$T/old/bash" ] && echo yes || echo no)"
+# The class: no Python helper writes a fixed system PATH or starts bash by bare
+# name in argv; each goes through wv_bash.
+fixed=$(grep -lE '"PATH": *"[^"]*/usr/bin:/bin' "$ROOT"/tests/lib/*.py 2>/dev/null | grep -v '/wv_bash\.py$' || true)
+check "no tests/lib Python helper fixes PATH to system directories by hand" "" "$fixed"
+bare=$(grep -lE '\[ *"bash", *"-c"' "$ROOT"/tests/lib/*.py 2>/dev/null || true)
+check "no tests/lib Python helper starts bash by bare name" "" "$bare"
+
 echo "the python floor (wv-892318): python3 >= 3.11 for everything an entry point starts"
 FLOOR_MASTER="$ROOT/scripts/lib/wv-python-floor.sh"
 tail -n +2 "$FLOOR_MASTER" > "$T/floor"   # the block each python-running entry point carries
@@ -128,7 +154,8 @@ cfg_dirs=$(grep -oE '(install_file|install_copy|download_file|curl -sSL) [^ ]*/s
 floor_dirs=$(grep -oE '(install_file|install_copy|download_file|curl -sSL) [^ ]*/scripts/lib/wv-python-floor\.sh"? (-o )?"[^"]*"' "$ROOT/install.sh" \
     | grep -oE '"\$[A-Z_]+/lib/' | sort)
 check "install.sh installs wv-python-floor.sh wherever it installs wv-config.sh" "$cfg_dirs" "$floor_dirs"
-[ "$(wc -l <<< "$cfg_dirs")" -ge 4 ] && ok "(control) the install sites of wv-config.sh are found ($(wc -l <<< "$cfg_dirs"))" \
+cfg_count=$(( $(wc -l <<< "$cfg_dirs") ))  # arithmetic drops BSD wc's padding (wv-2dbe9e)
+[ "$cfg_count" -ge 4 ] && ok "(control) the install sites of wv-config.sh are found ($cfg_count)" \
     || bad "(control) the install sites of wv-config.sh are found" "$cfg_dirs"
 
 # A real old python is not available here: a python3 that fails the floor
@@ -153,7 +180,7 @@ out=$(pyrun 3 PATH="$T/oldpy:$T/bin")
 # resolve to it; the refusal is judged only on a host with none (the Linux gate).
 abs_ok=""
 for c in /opt/homebrew/bin/python3 /usr/local/bin/python3; do
-    if [ -x "$c" ] && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then abs_ok=$c; break; fi
+    if [ -x "$c" ] && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then abs_ok="$c"; break; fi
 done
 if [ -n "$abs_ok" ]; then
     check "with nothing on PATH, the absolute candidate $abs_ok is used" "True"$'\n'"rc=0" "$out"
@@ -175,6 +202,25 @@ check "the cache records the resolved interpreter" "$T/oldpy/python3|" "$(sed -n
 out=$(env -u WV_PYTHON_FLOOR_OK XDG_CACHE_HOME="$T/cache5" PATH="$T/oldpy:$PATH" \
     bash -c ". '$ROOT/scripts/lib/wv-config.sh' >/dev/null 2>&1; python3 -c 'import sys; print(sys.version_info >= (3, 11))'" 2>&1)
 check "sourcing wv-config.sh (scripts/wv, the pre-commit hook) applies the floor" "True" "$out"
+
+# The cache is a memo whose hit forks nothing, and whose answer is trusted
+# only while the interpreter it names still runs (pyfloor-1, wv-d9dac3).
+# "Resolves the same way" above holds even when the cache is never read.
+# An interpreter that counts the floor's own probe, and fixed old mtimes so
+# the cache written now is newer than both interpreters.
+printf '#!/bin/sh\ncase "$*" in *"sys.exit(sys.version_info < (3, 11))"*) echo probe >> "%s" ;; esac\nexec "%s" "$@"\n' \
+    "$T/probes" "$REALPY" > "$T/countpy"
+chmod +x "$T/countpy"
+touch -t 202001010000 "$T/oldpy/python3" "$T/countpy"
+out=$(pyrun 6 PATH="$T/oldpy:$T/bin" WV_PYTHON="$T/countpy")
+check "(control) a cold floor probes WV_PYTHON once and resolves to it" "True"$'\n'"rc=0 1" "$out $(cat "$T/probes" 2>/dev/null | wc -l | tr -d ' ')"
+out=$(pyrun 6 PATH="$T/oldpy:$T/bin" WV_PYTHON="$T/countpy")
+check "a warm cache hit resolves without probing any interpreter" "True"$'\n'"rc=0 1" "$out $(cat "$T/probes" 2>/dev/null | wc -l | tr -d ' ')"
+mkdir -p "$T/cache7/weave"
+printf '%s\n%s\n' "$T/oldpy/python3|" "$T/removed/python3" > "$T/cache7/weave/python-floor"
+out=$(pyrun 7 PATH="$T/oldpy:$PATH")
+check "a cache naming a removed interpreter is not trusted: the floor probes again" "True"$'\n'"rc=0" "$out"
+check "...and records the interpreter it found instead" "0" "$(grep -cxF -- "$T/removed/python3" "$T/cache7/weave/python-floor")"
 
 echo ""
 echo "Results: $pass/$run passed"

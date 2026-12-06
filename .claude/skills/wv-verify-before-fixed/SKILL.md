@@ -46,7 +46,7 @@ scripts/variant-run.sh --replace=<file>=@HEAD:<file> -- bash tests/<suite>.sh   
 # the fix is committed: take <file> from the commit before it
 scripts/variant-run.sh --replace=<file>=@<fix>~1:<file> -- bash tests/<suite>.sh
 # a repository without the helper: a clone at HEAD holds the unfixed code; copy the new test in
-d=$(mktemp -d) && git clone -q --shared . "$d" && cp tests/<suite>.sh "$d/tests/" \
+d=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") && git clone -q --shared . "$d" && cp tests/<suite>.sh "$d/tests/" \
   && (cd "$d" && bash tests/<suite>.sh); rm -rf "$d"
 ```
 

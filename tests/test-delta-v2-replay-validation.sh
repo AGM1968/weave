@@ -14,7 +14,7 @@ export WV_CALL_SOURCE=test
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPLAY="$ROOT/scripts/lib/wv-delta-v2-replay.py"
 
-TMP=$(mktemp -d)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
 pass=0

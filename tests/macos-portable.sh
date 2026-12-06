@@ -22,8 +22,11 @@ for s in "${SUITES[@]}"; do
     out=$(bash "$ROOT/tests/$s" < /dev/null 2>&1); rc=$?
     printf '%s\n' "$out"
     echo "::endgroup::"
+    # A skipped suite ran no check: its results line counts zero. Matching the
+    # words "skipped on" also caught a check named "...is skipped on its
+    # receipt" in a suite that passed 85/85 (wv-f0666b).
     case "$out" in
-        *"skipped on"*|*SKIP*) failed+=("$s (skipped: no coverage)") ;;
+        *"Results: 0/0 passed"*|*SKIP*) failed+=("$s (skipped: no coverage)") ;;
         *) [ "$rc" -eq 0 ] || failed+=("$s (rc=$rc)") ;;
     esac
 done

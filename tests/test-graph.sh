@@ -832,6 +832,16 @@ scripts/cmd/ = tests/test-broad.sh' \
     assert_contains "$out" "test-driver.sh" "suites: a suite's own exact row is honoured"
     assert_not_contains "$out" '"name":"tests/test-driven.sh"' "suites: a suite's own exact row can redirect it"
 
+    # --files0-from (wv-b2293f): a NUL list carries a path holding a comma or a
+    # non-ASCII byte whole; --files= splits on the comma and routes the pieces.
+    printf '%s\0' "src/runners/café, b.py" > "$TEST_DIR/files0"
+    out=$("$WV" impact --suites --files0-from="$TEST_DIR/files0" 2>&1)
+    assert_contains "$out" "test-prefix.sh" "suites: --files0-from routes a comma/non-ASCII path whole"
+    assert_not_contains "$out" "test-default.sh" "suites: --files0-from does not split the path into pieces"
+    local rc=0
+    "$WV" impact --suites --files0-from="$TEST_DIR/no-such-list" >/dev/null 2>&1 || rc=$?
+    assert_equals "1" "$rc" "suites: an unreadable --files0-from list refuses, never reads as no files"
+
     # No conf at all + no default → empty (gate inert, surfaced by the hook).
     rm -f "$TEST_DIR/.weave/test-map.conf"
     out=$("$WV" impact --suites --files=src/whatever.go 2>&1)
@@ -925,6 +935,14 @@ test_discover() {
     assert_jq_true "$ctx" '.discovery.schema == "weave.discovery.v1" and (.discovery.unknown_unknown_candidates | length >= 1)' "context discover-mode: embeds bounded discovery report"
 
     # Claimed, not just activated: only the owner's claim is its active context (wv-43d6be).
+    # The seed's open blockers make it unclaimable (wv-627ba0), so they close first;
+    # its risks metadata still feeds known_unknowns for the assertions below.
+    local refused_claim blocker_id
+    refused_claim=$("$WV" work "$seed" 2>&1 || true)
+    assert_contains "$refused_claim" "is blocked; refusing to claim it" "work: a seed with open blockers is not claimable"
+    while read -r blocker_id; do
+        [ -n "$blocker_id" ] && "$WV" update "$blocker_id" --status=done >/dev/null 2>&1
+    done < <(sqlite3 "$WV_DB" "SELECT source FROM edges WHERE target='$seed' AND type='blocks';")
     "$WV" work "$seed" >/dev/null 2>&1
     boot=$("$WV" bootstrap --json 2>/dev/null)
     assert_jq_true "$boot" '.context.discovery.schema == "weave.discovery.v1" and (.context.discovery.unknown_unknown_candidates | length >= 1)' "bootstrap JSON: active context includes bounded discovery report"

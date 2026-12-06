@@ -1,0 +1,104 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "epic-stale-claim",
+  "shape": "epic-hidden-by-stale-claim",
+  "summary": "An epic carrying an old claim from an actor whose liveness cannot be proven; it must stay visible and counted, not drop out of the ready view.",
+  "provenance": {
+    "observed": "2026-11-26",
+    "nodes": [
+      "wv-562ed6"
+    ],
+    "note": "drift case; owner 2026-11-26"
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-26",
+    "basis": "judge panel 180935b26 (docs/findings/judge-queue-labels-s0-2026-11-26) and owner rulings on Q5, Q8"
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    },
+    "live_local_actors": []
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-10001",
+        "text": "epic: rigour at speed",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "epic",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "claimed_by": "agent-f",
+          "risk_level": "high"
+        }
+      },
+      {
+        "id": "wv-10002",
+        "text": "task: monotonic clock for durations",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-10003",
+        "text": "task: reduce the hook to a dispatcher",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      }
+    ],
+    "edges": [
+      {
+        "source": "wv-10002",
+        "target": "wv-10001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-10003",
+        "target": "wv-10001",
+        "type": "implements"
+      }
+    ]
+  },
+  "expected": {
+    "wv-10001": {
+      "disposition": "coordinate",
+      "work_class": "unknown",
+      "leverage": "container",
+      "reasons": [
+        "claimed_by_other",
+        "claimed_by_other_liveness_unknown"
+      ],
+      "caveats": [
+        "container_has_open_children"
+      ]
+    },
+    "wv-10002": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "leaf"
+    },
+    "wv-10003": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "leaf"
+    }
+  }
+}

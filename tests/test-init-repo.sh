@@ -266,6 +266,95 @@ assert_not_contains "$SETTINGS" '"hooks"'                   "settings.json has N
 PARSED=$(echo "$SETTINGS" | jq -r '.permissions.allow | length' 2>/dev/null || echo "INVALID")
 assert_equals "2"  "$PARSED"                                "settings.json is valid JSON with 2 allow entries"
 
+# --- a rerun leaves the managed files byte-identical (wv-a2497b) ---
+# The block swap cut the text around a managed block with $(awk ...), and
+# command substitution strips trailing newlines: every run after the first
+# dropped the blank line between '# Project Instructions' and the Weave block,
+# so init-repo in a fresh clone dirtied the CLAUDE.md the first run committed.
+echo ""
+echo "--- rerun leaves managed blocks byte-identical ---"
+REPO_RR=$(make_test_repo "rerun")
+cd "$REPO_RR"
+"$WV" init-repo --agent=claude,copilot >/dev/null 2>&1
+cp "$REPO_RR/CLAUDE.md" "$TEST_DIR/rr-claude"
+cp "$REPO_RR/.weave/runtime.md" "$TEST_DIR/rr-runtime"
+"$WV" init-repo >/dev/null 2>&1
+assert_equals "same" "$(cmp -s "$TEST_DIR/rr-claude" "$REPO_RR/CLAUDE.md" && echo same || echo changed)" \
+    "a second init-repo leaves the first run's CLAUDE.md byte-identical"
+"$WV" init-repo --update >/dev/null 2>&1
+assert_equals "same" "$(cmp -s "$TEST_DIR/rr-claude" "$REPO_RR/CLAUDE.md" && echo same || echo changed)" \
+    "init-repo --update leaves the first run's CLAUDE.md byte-identical"
+assert_equals "same" "$(cmp -s "$TEST_DIR/rr-runtime" "$REPO_RR/.weave/runtime.md" && echo same || echo changed)" \
+    "init-repo --update leaves the first run's runtime.md byte-identical"
+# Text outside each block, blank lines included, survives the swap: a preamble
+# ending in two blank lines and a tail ending in a blank line.
+for rr_f in CLAUDE.md .github/copilot-instructions.md .weave/runtime.md; do
+    { printf 'user preamble\n\n\n'; cat "$REPO_RR/$rr_f"; printf '\nuser tail\n\n'; } > "$TEST_DIR/rr-want"
+    cp "$TEST_DIR/rr-want" "$REPO_RR/$rr_f"
+    "$WV" init-repo --agent=claude,copilot --update >/dev/null 2>&1
+    assert_equals "same" "$(cmp -s "$TEST_DIR/rr-want" "$REPO_RR/$rr_f" && echo same || echo changed)" \
+        "init-repo --update keeps the text around the managed block in $rr_f"
+done
+# --update prepends the block to a user file with no markers; the user's text,
+# trailing blank lines included, follows it unchanged (it was read through
+# $(cat ...), which dropped them).
+REPO_PP=$(make_test_repo "prepend")
+cd "$REPO_PP"
+mkdir -p "$REPO_PP/.github"
+printf 'user notes\n\n\n' > "$TEST_DIR/pp-user"
+cp "$TEST_DIR/pp-user" "$REPO_PP/CLAUDE.md"
+cp "$TEST_DIR/pp-user" "$REPO_PP/.github/copilot-instructions.md"
+"$WV" init-repo --agent=claude,copilot --update >/dev/null 2>&1
+# The copilot file then gains a WEAVE PROCEDURES block at its end by design, so
+# the check is that the user's bytes follow the managed block and its blank line.
+for pp_case in "CLAUDE.md:END WEAVE CLAUDE.MD" ".github/copilot-instructions.md:END WEAVE COPILOT.MD"; do
+    pp_f=${pp_case%%:*}
+    assert_contains "$(head -3 "$REPO_PP/$pp_f")" "BEGIN WEAVE" "init-repo --update prepends the managed block to $pp_f"
+    assert_equals "same" "$(python3 -c 'import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+user = open(sys.argv[2], encoding="utf-8").read()
+end = text.find(sys.argv[3])
+after = text[text.index("\n", end) + 1:] if end >= 0 else ""
+print("same" if after.startswith("\n" + user) else "changed")' "$REPO_PP/$pp_f" "$TEST_DIR/pp-user" "${pp_case#*:}")" \
+        "init-repo --update keeps the user's $pp_f text byte for byte after the block"
+done
+# The procedures block in the copilot file: a begin marker with no end marker is
+# left alone; the swap used to drop every line after it.
+grep -v 'END WEAVE PROCEDURES' "$REPO_PP/.github/copilot-instructions.md" > "$TEST_DIR/pp-noend"
+printf 'user text after the procedures\n' >> "$TEST_DIR/pp-noend"
+cp "$TEST_DIR/pp-noend" "$REPO_PP/.github/copilot-instructions.md"
+"$WV" init-repo --agent=copilot --update >/dev/null 2>&1
+assert_equals "same" "$(cmp -s "$TEST_DIR/pp-noend" "$REPO_PP/.github/copilot-instructions.md" && echo same || echo changed)" \
+    "a copilot file whose procedures block has no end marker is left as it was"
+cd "$REPO_RR"
+# A begin marker with no end marker leaves the file alone instead of dropping
+# everything after it.
+grep -v 'END WEAVE CLAUDE.MD' "$REPO_RR/CLAUDE.md" > "$TEST_DIR/rr-noend"
+cp "$TEST_DIR/rr-noend" "$REPO_RR/CLAUDE.md"
+"$WV" init-repo --update >/dev/null 2>&1
+assert_equals "same" "$(cmp -s "$TEST_DIR/rr-noend" "$REPO_RR/CLAUDE.md" && echo same || echo changed)" \
+    "a CLAUDE.md with no end marker is left as it was"
+
+# --- the prune archive is graph state now (wv-9aba8b) ---
+# Earlier init-repo runs wrote .weave/archive/ into a consumer's .gitignore;
+# --update removes that exact line and keeps every other line as it was.
+echo ""
+echo "--- retired runtime ignore: .weave/archive/ ---"
+REPO_AR=$(make_test_repo "archive-ignore")
+cd "$REPO_AR"
+"$WV" init-repo >/dev/null 2>&1
+printf '%s\n' '.weave/archive/' 'user-rule/' >> "$REPO_AR/.gitignore"
+grep -v -x -F '.weave/archive/' "$REPO_AR/.gitignore" > "$TEST_DIR/ar-want"
+"$WV" init-repo --update >/dev/null 2>&1
+assert_equals "absent" "$(grep -qxF '.weave/archive/' "$REPO_AR/.gitignore" && echo present || echo absent)" \
+    "init-repo --update removes the retired .weave/archive/ ignore line"
+assert_equals "same" "$(cmp -s "$TEST_DIR/ar-want" "$REPO_AR/.gitignore" && echo same || echo changed)" \
+    "...and leaves every other .gitignore line as it was"
+mkdir -p "$REPO_AR/.weave/archive" && echo '{"id":"wv-a"}' > "$REPO_AR/.weave/archive/2026-12-05.jsonl"
+assert_equals "tracked" "$(git -C "$REPO_AR" check-ignore -q .weave/archive/2026-12-05.jsonl && echo ignored || echo tracked)" \
+    "...so the archive is committed with the graph"
+cd "$REPO_RR"
+
 # --- skip existing files (no --force) ---
 echo ""
 echo "--- skip-existing without --force ---"
@@ -533,6 +622,45 @@ printf '%s\n' '{"schema":"stale"}' > "$REPO_CODEX/.codex/weave.json"
 CODEX_SCHEMA=$(jq -r '.schema' "$REPO_CODEX/.codex/weave.json")
 assert_equals "weave.codex.v1" "$CODEX_SCHEMA"               "codex: --update refreshes contract"
 
+# The commit hint stages exactly what the update changed (wv-fcca74): the
+# refreshed .codex/weave.json, which the old fixed path set left out, and not
+# a file the operator had already changed; and it prints no hook bypass.
+# The fixture has its own identity, as the suite's other commit blocks do: the
+# gate has no global git identity, and a commit that cannot run must stop the
+# suite visibly, not pass on a global setting (wv-56d784).
+git config user.email test@example.com
+git config user.name Test
+git add -A && git -c core.hooksPath=/dev/null commit -qm scaffold
+printf '%s\n' "operator notes" > "$REPO_CODEX/notes.txt"
+git add notes.txt && git -c core.hooksPath=/dev/null commit -qm notes
+printf '%s\n' '{"schema":"stale"}' > "$REPO_CODEX/.codex/weave.json"
+git -c core.hooksPath=/dev/null commit -qam stale
+printf '%s\n' "an edit made before the update" >> "$REPO_CODEX/notes.txt"
+OUTPUT=$("$WV" init-repo --agent=codex --update 2>&1)
+HINT=$(grep -E '^[[:space:]]+git add -A -- ' <<< "$OUTPUT")
+assert_contains "$HINT" ".codex/weave.json"                  "codex: --update hint stages the refreshed contract"
+assert_not_contains "$HINT" "notes.txt"                      "codex: --update hint leaves the operator's own earlier edit unstaged"
+assert_not_contains "$OUTPUT" "WV_SKIP_PRECOMMIT"            "codex: --update hint prints no hook bypass"
+git checkout -q -- notes.txt 2>/dev/null || true
+
+# The dirty snapshot reads git -z (wv-b2293f): line mode quoted a non-ASCII
+# path, which failed [ -f ] and read as deleted in both snapshots, so a change
+# to it never reached the hint, and a new one was named in quoted form.
+# Managed files are all ASCII, so the function is exercised on its own.
+SNAP_REPO="$TEST_DIR/snap-repo"
+git init -q "$SNAP_REPO"
+printf '1\n' > "$SNAP_REPO/café.txt"; printf '1\n' > "$SNAP_REPO/a b.txt"
+git -C "$SNAP_REPO" add -A
+git -C "$SNAP_REPO" -c user.name=t -c user.email=t@t -c core.hooksPath=/dev/null commit -qm base
+SNAP_NAMES=$(
+    REPO_ROOT="$SNAP_REPO"
+    eval "$(awk '/^_ir_dirty_snapshot\(\) \{/,/^}/' "$PROJECT_ROOT/install.sh")"
+    _ir_dirty_snapshot > "$TEST_DIR/snap-before"
+    printf '2\n' >> "$SNAP_REPO/café.txt"; printf '2\n' >> "$SNAP_REPO/a b.txt"; printf 'n\n' > "$SNAP_REPO/new é.txt"
+    _ir_dirty_snapshot | comm -13 "$TEST_DIR/snap-before" - | cut -f1 | paste -sd '|' -
+)
+assert_equals "a b.txt|café.txt|new é.txt" "$SNAP_NAMES"     "dirty snapshot names spaced and non-ASCII changes as themselves"
+
 printf '%s\n' '{"custom":true}' > "$REPO_CODEX/.codex/weave.json"
 "$WV" init-repo --agent=codex --force >/dev/null
 CODEX_SCHEMA=$(jq -r '.schema' "$REPO_CODEX/.codex/weave.json")
@@ -641,6 +769,43 @@ assert_contains "$DOCTOR" ".codex/weave.json (rule .gitignore:1:*.json)" "ignore
 git -C "$REPO_IGN" add -A -f
 DOCTOR=$(cd "$REPO_IGN" && "$WV" doctor --json 2>/dev/null | jq -c '[.checks[] | select(.check == "shared surfaces")][0]')
 assert_contains "$DOCTOR" '"status":"pass"' "ignored surfaces: once tracked (git add -f), doctor passes"
+
+# wv-df8134: the managed pattern projection is optional to share (init-repo
+# rebuilds it per clone), so a local exclude of .weave/patterns/ names only the
+# project-owned rules beside it, never managed/.
+REPO_PAT="$TEST_DIR/consumer-local-patterns"
+mkdir -p "$REPO_PAT" && git -C "$REPO_PAT" init -q
+(cd "$REPO_PAT" && "$WV" init-repo --agent=claude >/dev/null 2>&1)
+printf '%s\n' '.weave/patterns/' >> "$(git -C "$REPO_PAT" rev-parse --absolute-git-dir)/info/exclude"
+PAT_MANAGED=$(find "$REPO_PAT/.weave/patterns/managed" -name '*.yaml')
+assert_contains "$PAT_MANAGED" ".yaml" "local patterns: init-repo projected managed rules"
+DOCTOR=$(cd "$REPO_PAT" && "$WV" doctor --json 2>/dev/null | jq -c '[.checks[] | select(.check == "shared surfaces")][0]')
+assert_contains "$DOCTOR" '"status":"pass"' "local patterns: a local managed projection is not a hidden shared surface"
+printf '%s\n' 'id: team-rule' > "$REPO_PAT/.weave/patterns/team-rule.yaml"
+DOCTOR=$(cd "$REPO_PAT" && "$WV" doctor --json 2>/dev/null | jq -c '[.checks[] | select(.check == "shared surfaces")][0]')
+assert_contains "$DOCTOR" ".weave/patterns/team-rule.yaml (rule" "local patterns: a project-owned rule hidden beside it is still named"
+assert_not_contains "$DOCTOR" "patterns/managed" "local patterns: ...and managed/ is not"
+
+# wv-1ad2ca: a per-user .claude/settings.local.json committed before init-repo
+# ignored it stays tracked and keeps being pushed. init-repo and doctor name it
+# with the git rm --cached remedy and leave it tracked (wv-2f9abe).
+REPO_LOC="$TEST_DIR/consumer-tracked-local"
+mkdir -p "$REPO_LOC/.claude" && git -C "$REPO_LOC" init -q
+printf '%s\n' '{"permissions":{"allow":["Bash(ls:*)"]}}' > "$REPO_LOC/.claude/settings.local.json"
+git -C "$REPO_LOC" add -f -- .claude/settings.local.json  # -f: a global excludes file may already ignore it
+OUTPUT=$(cd "$REPO_LOC" && "$WV" init-repo --agent=claude 2>&1)
+assert_contains "$OUTPUT" "per-user harness settings are committed" "tracked local: init-repo warns"
+assert_contains "$OUTPUT" "git rm --cached -- .claude/settings.local.json" "tracked local: init-repo names the remedy"
+assert_equals ".claude/settings.local.json" "$(git -C "$REPO_LOC" ls-files -- .claude/settings.local.json)" "tracked local: init-repo leaves it tracked"
+assert_contains "$(cat "$REPO_LOC/.gitignore")" ".claude/settings.local.json" "tracked local: init-repo still ignores it"
+DOCTOR=$(cd "$REPO_LOC" && "$WV" doctor --json 2>/dev/null | jq -c '[.checks[] | select(.check == "local files tracked")][0]')
+assert_contains "$DOCTOR" '"status":"warn"' "tracked local: doctor warns"
+assert_contains "$DOCTOR" "git rm --cached -- .claude/settings.local.json" "tracked local: doctor names the file and remedy"
+git -C "$REPO_LOC" rm -q --cached .claude/settings.local.json
+OUTPUT=$(cd "$REPO_LOC" && "$WV" init-repo --agent=claude 2>&1)
+assert_not_contains "$OUTPUT" "per-user harness settings are committed" "untracked local: init-repo does not warn"
+DOCTOR=$(cd "$REPO_LOC" && "$WV" doctor --json 2>/dev/null | jq -c '[.checks[] | select(.check == "local files tracked")][0]')
+assert_contains "$DOCTOR" '"status":"pass"' "untracked local: doctor passes"
 
 OUTPUT=$("$WV" init-repo --agent=codex --force --codex-hooks 2>&1)
 assert_file_exists "$REPO_CODEX/.codex/hooks.json"             "codex: --codex-hooks generates project hooks"

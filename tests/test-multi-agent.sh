@@ -12,7 +12,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WV="$REPO_ROOT/scripts/wv"
 
 # Isolated test environment
-TEST_DIR=$(mktemp -d)
+TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 export WV_REQUIRE_LEARNING=0
 export WV_AUTO_SYNC=0
 export WV_AUTO_CHECKPOINT=0
@@ -131,7 +131,11 @@ gen_delta() {
     source "$REPO_ROOT/scripts/lib/wv-delta.sh"
     wv_delta_changeset "$WV_DB" > "$dest" 2>/dev/null || true
     wv_delta_reset "$WV_DB" 2>/dev/null || true
-    [ -s "$dest" ] || rm -f "$dest"
+    [ -s "$dest" ] || { rm -f "$dest"; return 0; }
+    # Recorded as this database's own, as _wv_publish_staged_deltas records
+    # what it publishes: an unrecorded file is one from elsewhere, and the
+    # state.sql writer fence refuses the agent's next sync (wv-e4f7dc).
+    wv_deltas_emitted "$WV_DB" "${dest#"$WEAVE_DIR/"}"
 }
 
 # Agent A workspace

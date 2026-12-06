@@ -267,6 +267,7 @@ for _pp_lib in wv-checkpoint-ci.sh wv-gate-pool.sh wv-gate-hold.sh wv-clock.sh; 
 done
 if ! command -v run_hook_suites >/dev/null 2>&1 || ! command -v gate_pool_estimates >/dev/null 2>&1 \
     || ! command -v gate_pool_launch_order >/dev/null 2>&1 || ! command -v wv_non_graph_state_paths >/dev/null 2>&1 \
+    || ! command -v wv_nul_to_lines >/dev/null 2>&1 \
     || ! command -v gate_pool_require_present >/dev/null 2>&1 || ! command -v wv_clock_since >/dev/null 2>&1 \
     || ! command -v gate_pool_execution_mode >/dev/null 2>&1; then
     echo "✗ Weave pre-push: the gate libraries (wv-gate-pool.sh, wv-checkpoint-ci.sh) were not found — refresh with $(_pp_refresh_cmd)" >&2
@@ -366,14 +367,24 @@ _pp_heavy_maps() {
 # wv-418d4c). The tip's map alone forgot a suite a baseline route selected, or
 # one a commit routed and a later one unrouted.
 _pp_commit_heavy() {
-    local c=$1 files parents p json
+    local c=$1 files parents p json list rc=0
     local -a revs=(--map-rev="$c")
-    files=$(git diff-tree --root -m -r --no-commit-id --name-only --no-renames "$c" 2>/dev/null) || return 1
+    # -z, then a NUL list for wv impact: line mode quoted a non-ASCII path and a
+    # comma-joined --files= split a path holding a comma, so either routed to
+    # suites other than its own and an owed heavy suite went unseen (wv-b2293f).
+    # Both statuses, not pipefail or exit: git failing or the helper refusing a newline
+    # path is a failure; the file sets no pipefail (test-assert-helper-safety).
+    files=$(git diff-tree -z --root -m -r --no-commit-id --name-only --no-renames "$c" 2>/dev/null \
+        | wv_nul_to_lines; [ "${PIPESTATUS[0]}${PIPESTATUS[1]}" = 00 ]) || return 1
     files=$(sort -u <<< "$files" | wv_non_graph_state_paths)
     if [ -z "$files" ]; then echo '[]'; return 0; fi
     parents=$(git rev-parse "$c^@" 2>/dev/null) || return 1
     for p in $parents; do revs+=(--map-rev="$p"); done
-    json=$("$WV" impact --suites --files="$(paste -sd ',' - <<< "$files")" "${revs[@]}" 2>/dev/null) || return 1
+    list=$(mktemp "${TMPDIR:-/tmp}/wv-pp-files.XXXXXX") || return 1
+    while IFS= read -r p; do printf '%s\0' "$p"; done <<< "$files" > "$list"
+    json=$("$WV" impact --suites --files0-from="$list" "${revs[@]}" 2>/dev/null) || rc=1
+    rm -f "$list"
+    [ "$rc" -eq 0 ] || return 1
     jq -c '[.[] | select(.tier == "heavy")]' <<< "$json"
 }
 
@@ -399,7 +410,8 @@ while read -r _pp_lref _pp_lsha _pp_rref _pp_rsha; do
     # Every file any pushed commit touched, not just the tip diff: a suite a
     # commit selected is owed even if a later commit reverted the file.
     # Read separately: filtering a failed listing makes it look like no work.
-    _pp_ref_files=$(git log --format= --name-only --no-renames "$_pp_lsha" --not "${_pp_excl[@]}" 2>/dev/null) || {
+    _pp_ref_files=$(git log -z --format= --name-only --no-renames "$_pp_lsha" --not "${_pp_excl[@]}" \
+        2>/dev/null | wv_nul_to_lines; [ "${PIPESTATUS[0]}${PIPESTATUS[1]}" = 00 ]) || {
         echo "✗ Weave pre-push: could not list the files $_pp_lref pushes" >&2
         exit 1
     }
@@ -448,12 +460,16 @@ if [ -z "$_pp_files" ]; then
     exit 0
 fi
 _pc_files_csv=$(printf '%s\n' "$_pp_files" | paste -sd ',' -)
-# One entry per suite: declared if any commit's route declared it.
-_pp_heavy_json=$(jq -c 'group_by(.name) | map(.[0] + {declared: (map(if has("declared") then .declared else true end) | any)})' \
+# One entry per suite: declared if any commit's route declared it, with the
+# reasons every commit's route gave (wv-2e152e).
+_pp_heavy_json=$(jq -c 'group_by(.name) | map(.[0] + {declared: (map(if has("declared") then .declared else true end) | any),
+        reasons: (map(.reasons // []) | add | unique)})' \
     <<< "$_pp_heavy_all" 2>/dev/null) || {
     echo "✗ Weave pre-push: could not read the suite selection" >&2
     exit 1
 }
+# The selection as routed, for the gate record's reasons.
+_pp_gate_selection=$_pp_heavy_json
 # A heavy suite the pushed tip lacks is not a passed one (R3, wv-fb861c). The
 # tip is HEAD here, and what excuses or stands in for an owed suite is what it
 # holds: an untracked retirement catalogue or an untracked copy of a deleted
@@ -515,19 +531,29 @@ _pp_gate_t0=$(wv_now ns 2>/dev/null) || _pp_gate_t0=0
 wv_clock_ms _pp_gate_c0 _pp_gate_k0 2>/dev/null || _pp_gate_k0=unknown
 _pp_gate_pressure0=$(gate_pressure_totals 2>/dev/null)
 _pp_gate_finish() {
-    local rc=$? suites ms=0 clock=unknown
+    local rc=$? suites ms=0 clock=unknown reasons=""
     suites=$(jq -r '[.[].name] | join(",")' <<< "$_pp_heavy_json" 2>/dev/null)
     wv_clock_since ms clock "${_pp_gate_c0:-}" "$_pp_gate_k0" 2>/dev/null || clock=unknown
+    # Best-effort, as the record is: a file, since the selection grows with
+    # the pushed commits (wv-200d36).
+    reasons=$(umask 077 && mktemp "${TMPDIR:-/tmp}/wv-gate-reasons.XXXXXX" 2>/dev/null) || reasons=""
+    [ -z "$reasons" ] || printf '%s' "${_pp_gate_selection:-}" > "$reasons" 2>/dev/null || true
     "$WV" test-record gate --gate --exit="$rc" --duration="$ms" --clock="$clock" \
         --execution-mode="${WV_GATE_EXECUTION_MODE:-}" \
         --suite-modes="$(gate_pool_suite_modes "$suites")" \
         --suites="$suites" \
         --started-ms="$(_pc_ns_to_ms "$_pp_gate_t0" 2>/dev/null)" \
         --pressure-start="$_pp_gate_pressure0" --pressure-end="$(gate_pressure_totals 2>/dev/null)" \
-        --tree="${_GATE_JUDGED_TREE:-}" \
+        --tree="${_GATE_JUDGED_TREE:-}" ${reasons:+--reasons-file="$reasons"} \
+        ${_GATE_OUTCOMES_FILE:+--outcomes-file="$_GATE_OUTCOMES_FILE"} \
         >/dev/null 2>&1 || true
+    [ -z "$reasons" ] || rm -f "$reasons"
+    [ -z "${_GATE_OUTCOMES_FILE:-}" ] || rm -f "$_GATE_OUTCOMES_FILE"
     _pp_hold_finish "$rc"
 }
+# Each heavy suite's outcome (L0, wv-f8c0ae), as in the commit gate.
+_GATE_OUTCOMES_FILE=$(umask 077 && mktemp "${TMPDIR:-/tmp}/wv-gate-outcomes.XXXXXX" 2>/dev/null) \
+    || _GATE_OUTCOMES_FILE=""
 trap _pp_gate_finish EXIT
 
 _pp_heavy_json=$(gate_pool_estimates "$_pp_heavy_json")

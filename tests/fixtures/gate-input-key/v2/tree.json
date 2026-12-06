@@ -1,0 +1,82 @@
+{
+  "format": "weave.gate-input-key-tree.v2",
+  "why": "A golden git tree for describe(): suite test-a reads neither graph state nor history; test-b reads both, so its whole-tree digest includes .weave/state.sql and its key keeps the base commit.",
+  "commit_env": {
+    "GIT_AUTHOR_NAME": "fixture",
+    "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+    "GIT_AUTHOR_DATE": "2026-11-29T00:00:00Z",
+    "GIT_COMMITTER_NAME": "fixture",
+    "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+    "GIT_COMMITTER_DATE": "2026-11-29T00:00:00Z"
+  },
+  "base": {
+    ".weave/test-map.conf": {
+      "mode": "100644",
+      "text": "[suites]\ntests/test-a.sh = tests/test-a.sh\ntests/test-b.sh = tests/test-b.sh\n"
+    },
+    ".weave/state.sql": {
+      "mode": "100644",
+      "text": "-- graph state\n"
+    },
+    "tests/test-a.sh": {
+      "mode": "100755",
+      "text": "#!/usr/bin/env bash\necho a\n"
+    },
+    "tests/test-b.sh": {
+      "mode": "100755",
+      "text": "#!/usr/bin/env bash\ngit log -1 >/dev/null\ntest -f .weave/state.sql\n"
+    },
+    "scripts/tool.sh": {
+      "mode": "100644",
+      "text": "v1\n"
+    }
+  },
+  "judged_changes": {
+    "scripts/tool.sh": {
+      "mode": "100644",
+      "text": "v2\n"
+    },
+    ".weave/state.sql": {
+      "mode": "100644",
+      "text": "-- graph state, synced\n"
+    }
+  },
+  "suites": [
+    "tests/test-a.sh",
+    "tests/test-b.sh"
+  ],
+  "expected": {
+    "base": "8e728c9b93e6f94eaf7d3cd187aaf165edaf67c8",
+    "tree": "bdc0440be33bde769a3251556794f16329817d46",
+    "suites": {
+      "tests/test-a.sh": {
+        "inputs": {
+          "also": {
+            "tests/test-a.sh": "100755 blob e5044b6be376a1d822b89baad5898b2df91bc8ef"
+          },
+          "graph_state": false,
+          "tree_sha256": "1c40aa240166ddec077fee09541b7bade28d1d976a6129f38aa4e15d98335956"
+        },
+        "maps": [
+          "100644 blob 5899507df9a67a2c7369410791821f5f52365d81",
+          "100644 blob 5899507df9a67a2c7369410791821f5f52365d81"
+        ],
+        "history": null
+      },
+      "tests/test-b.sh": {
+        "inputs": {
+          "also": {
+            "tests/test-b.sh": "100755 blob 46e4c80fb88950bde4a79e69f487d3be93953a56"
+          },
+          "graph_state": true,
+          "tree_sha256": "065987bc3fd4879e75fffa6bb3e7b193ecd01128c3aa33ef8a5dde4219b451ca"
+        },
+        "maps": [
+          "100644 blob 5899507df9a67a2c7369410791821f5f52365d81",
+          "100644 blob 5899507df9a67a2c7369410791821f5f52365d81"
+        ],
+        "history": "8e728c9b93e6f94eaf7d3cd187aaf165edaf67c8"
+      }
+    }
+  }
+}

@@ -36,7 +36,7 @@ fi
 
 consumer_lint() { shellcheck --norc --severity=warning --shell=bash "$1"; }
 
-TMP=$(mktemp -d)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 # shellcheck disable=SC2016  # writes a planted script whose $(date) must stay literal
 printf '#!/bin/bash\nset -e\nUNUSED=$(date)\necho done\n' > "$TMP/planted.sh"

@@ -111,8 +111,8 @@ check "...each lane runs its own file's check with only its own file changed" \
     "$(_ep_marks)"
 # W1: the suites ran once, in the protected pass; both lanes shared them.
 check "...sharing the protected pass's suites (the probe ran once)" "1" "$(runs probe)"
-hasre "...the parity lane reusing" "$OUT" "candidate lane tests/test-memory-projection-parity\.sh: reused HEAD's suite results"
-hasre "...the pattern lane reusing" "$OUT" "candidate lane tests/lib/release-leak-pattern\.ere: reused HEAD's suite results"
+hasre "...the parity lane reusing" "$OUT" "candidate lane tests/test-memory-projection-parity\.sh: reused [1-9][0-9]* and ran 0 suite\\(s\\)"
+hasre "...the pattern lane reusing" "$OUT" "candidate lane tests/lib/release-leak-pattern\.ere: reused [1-9][0-9]* and ran 0 suite\\(s\\)"
 _ep_unset
 
 _ep_setup shared
@@ -125,10 +125,10 @@ check "...each rerunning the leak guard with its own file" \
     $'leak:checker-base:policy-base:base:alone\nleak:checker-base:policy-base:candidate:alone\nleak:checker-candidate:policy-base:base:alone' \
     "$(_ep_marks | grep '^leak:')"
 check "...and sharing the suites (the probe ran once)" "1" "$(runs probe)"
-hasre "...the builder lane reusing" "$OUT" "candidate lane build-release\.sh: reused HEAD's suite results"
-hasre "...the release checker lane reusing" "$OUT" "candidate lane tests/test-shipped-test-refs\.sh: reused HEAD's suite results"
-check "...and the gate record says so" "build-release.sh:true tests/test-shipped-test-refs.sh:true" \
-    "$(tail -1 "$WV_GATE_LOG" | jq -r '[.lanes[] | "\(.path):\(.reused)"] | sort | join(" ")')"
+hasre "...the builder lane reusing" "$OUT" "candidate lane build-release\.sh: reused [1-9][0-9]* and ran 0 suite\\(s\\)"
+hasre "...the release checker lane reusing" "$OUT" "candidate lane tests/test-shipped-test-refs\.sh: reused [1-9][0-9]* and ran 0 suite\\(s\\)"
+check "...and the gate record says so" "build-release.sh:0 tests/test-shipped-test-refs.sh:0" \
+    "$(tail -1 "$WV_GATE_LOG" | jq -r '[.lanes[] | "\(.path):\(.suites_ran)"] | sort | join(" ")')"
 _ep_unset
 
 echo "W3: a planted break in each external file is still refused by its own lane"
@@ -153,8 +153,8 @@ _ep_setup shared
 printf '#!/bin/sh\n# builder candidate\n' > build-release.sh; git add build-release.sh
 fresh scripts/cmd/wv-cmd-gate.sh; _ep_trigger; gate
 check "wv-cmd-gate.sh and build-release.sh staged together are admitted" "0" "$RC"
-hasre "...the builder lane sharing the suites" "$OUT" "candidate lane build-release\.sh: reused HEAD's suite results"
-hasre "...the wv-cmd-gate.sh lane rerunning them (R-b)" "$OUT" "candidate lane scripts/cmd/wv-cmd-gate\.sh: reran its suites"
+hasre "...the builder lane sharing the suites" "$OUT" "candidate lane build-release\.sh: reused [1-9][0-9]* and ran 0 suite\\(s\\)"
+hasre "...the wv-cmd-gate.sh lane rerunning them (R-b)" "$OUT" "candidate lane scripts/cmd/wv-cmd-gate\.sh: reused [0-9]+ and ran [1-9][0-9]* suite\\(s\\)"
 check "...so the probe ran in the protected pass and that lane only" "2" "$(runs probe)"
 reset_all
 printf '#!/bin/sh\n# builder refuse\n' > build-release.sh
@@ -170,12 +170,47 @@ for _ep_roles_mode in undeclared malformed invoking; do
     printf '#!/bin/sh\n# builder candidate\n' > build-release.sh; git add build-release.sh
     _ep_trigger; gate
     check "($_ep_roles_mode) a changed builder is admitted" "0" "$RC"
-    hasre "...its lane rerunning the suites" "$OUT" "candidate lane build-release\.sh: reran its suites"
+    hasre "...its lane rerunning the suites" "$OUT" "candidate lane build-release\.sh: reused [0-9]+ and ran [1-9][0-9]* suite\\(s\\)"
     check "...so the probe ran twice" "2" "$(runs probe)"
     [ "$_ep_roles_mode" != malformed ] \
         || has "...the gate saying HEAD's declaration is ignored" "$OUT" "HEAD's gate role contract's check_authority is malformed"
+    # Rerun by key, not by the lane switch (wv-f098ab): an invoking builder is
+    # in the key as the lane's candidate copy, so the same candidate reuses
+    # the lane's own result and another version reruns; an undeclared one is
+    # not in the key, so its lane records nothing and reruns every time.
+    gate
+    if [ "$_ep_roles_mode" = invoking ]; then
+        check "($_ep_roles_mode) the same candidate builder again is admitted" "0" "$RC"
+        check "...reusing the lane's keyed result, so the probe did not run" "2" "$(runs probe)"
+        printf '#!/bin/sh\n# builder candidate two\n' > build-release.sh; git add build-release.sh
+        gate
+        check "...another candidate builder is admitted" "0" "$RC"
+        # The builder is in the probe's whole-tree inputs: both passes rerun.
+        check "...rerunning under new keys, as a new candidate tree" "4" "$(runs probe)"
+    else
+        check "($_ep_roles_mode) the same candidate builder again is admitted" "0" "$RC"
+        check "...its lane rerunning, because the key does not hold the builder" "3" "$(runs probe)"
+    fi
     _ep_unset
 done
+
+echo "N6: a declared invoking file outside scripts/ that HEAD lacks is refused, never keyed as absent (wv-f098ab)"
+_ep_setup invoking
+jq '.invoking += ["tests/lib/absent-runner.sh"]' "$CONTRACT" > "$T/c.json" && cat "$T/c.json" > "$CONTRACT"
+commit_nohook "declare an invoking file HEAD does not hold"
+_ep_trigger; gate
+check "a contract naming an absent external invoking file is refused" "1" "$RC"
+has "...naming the file HEAD lacks" "$OUT" "names the invoking file tests/lib/absent-runner.sh, which HEAD does not have"
+git reset -q --hard HEAD~1; _ep_unset
+# The frozen key's own refusal, for a describe the contract check does not front.
+_ep_setup invoking
+git rm -q --cached build-release.sh; _ep_auth=$(git write-tree); git reset -q
+_ep_out=$(python3 -I "$ROOT/scripts/lib/wv-gate-suite.py" --repo . --tree HEAD --base HEAD --authority "$_ep_auth" \
+    --mode frozen --policy "$ROOT/scripts/lib/wv-gate-provision.json" --timeout 60 --describe \
+    --work "$T/desc" --provenance "$T/desc.json" tests/test-probe.sh 2>&1)
+check "describe refuses an invoking file its authority tree lacks" "1" "$?"
+has "...naming it" "$_ep_out" "invoking file build-release.sh is declared by the gate role contract but absent"
+rm -rf "$T/desc" "$T/desc.json"; _ep_unset
 
 echo "rule 1: check_authority only narrows without a record; malformed means rerun"
 _ep_setup undeclared

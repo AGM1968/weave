@@ -334,6 +334,34 @@ assert_contains "$OUTPUT" "Learnings:" "pre-compact: includes Learnings section"
 # Verify it uses WV_DB env var (not hardcoded path)
 OUTPUT2=$(WV_DB="$TEST_DIR/brain.db" bash "$HOOKS_DIR/pre-compact-context.sh" 2>/dev/null || true)
 assert_contains "$OUTPUT2" "Weave state" "pre-compact: respects WV_DB env var"
+# An active node with no trail entry is named, not left silently absent.
+assert_contains "$OUTPUT" "No trail entry: wv-" "pre-compact: names an active node with no trail entry"
+assert_not_contains "$OUTPUT" "unread" "pre-compact: a readable graph reports no section unread"
+
+# A failed read is reported as unread, never as an empty set (wv-174131):
+# every sqlite3 call fails, as on an unreadable or locked database.
+PC_SHIM="$TEST_DIR/pc-shim"
+mkdir -p "$PC_SHIM"
+printf '#!/bin/sh\necho "Error: unable to open database" >&2\nexit 14\n' > "$PC_SHIM/sqlite3"
+chmod +x "$PC_SHIM/sqlite3"
+PC_RUNS="${WV_HOT_ZONE:-$TEST_DIR}/hook-runs.log"
+OUTPUT3=$(PATH="$PC_SHIM:$PATH" bash "$HOOKS_DIR/pre-compact-context.sh" 2>/dev/null; echo "rc=$?")
+assert_contains "$OUTPUT3" "Active: unread (sqlite3 exit 14)" "pre-compact: a failed active read prints unread, not []"
+assert_contains "$OUTPUT3" "Blocked: unread (sqlite3 exit 14)" "pre-compact: a failed blocked read prints unread"
+assert_contains "$OUTPUT3" "Learnings: unread (sqlite3 exit 14)" "pre-compact: a failed learnings read prints unread"
+assert_contains "$OUTPUT3" "Breadcrumbs: unread (sqlite3 exit 14)" "pre-compact: a failed breadcrumbs read prints unread"
+assert_contains "$OUTPUT3" "No trail entry: unread" "pre-compact: a failed trail check prints unread"
+assert_not_contains "$OUTPUT3" "Active: []" "pre-compact: a failed read never prints an empty Active"
+assert_contains "$OUTPUT3" "rc=0" "pre-compact: unread sections never block compaction"
+PC_NOTED=$(grep -c " PreCompact unread .*active" "$PC_RUNS" 2>/dev/null || true)
+assert_equals "1" "${PC_NOTED:-0}" "pre-compact: the hook-run record notes the unread sections"
+
+# A measured empty set still prints [], with nothing unread.
+setup_test_env
+OUTPUT4=$(bash "$HOOKS_DIR/pre-compact-context.sh" 2>/dev/null || true)
+assert_contains "$OUTPUT4" "Active: []" "pre-compact: no active work prints an empty Active"
+assert_not_contains "$OUTPUT4" "unread" "pre-compact: an empty graph is not reported unread"
+assert_not_contains "$OUTPUT4" "No trail entry" "pre-compact: no active node, no trail line"
 
 # --- pre-action.sh (no active node) ---
 echo ""
@@ -874,6 +902,24 @@ git -C "$TEST_DIR/project" rm -q scope-seed.txt >/dev/null 2>&1 || true
 git -C "$TEST_DIR/project" commit -q -m "chore: clean up scoping test fixture" >/dev/null 2>&1 || true
 "$WV" "done" "$SCOPE_ID" --skip-verification 2>/dev/null || true  # cleanup
 
+# wv-b2293f: touched_files holds raw names, and the dirty list was read in
+# line mode, where git quotes a non-ASCII path; the two never matched, so a
+# node's own uncommitted non-ASCII file let the close through.
+UTF_ID=$(add_active_node "non-ASCII touched file node" \
+    --metadata='{"verification":{"method":"test","result":"pass"},"touched_files":["café-own.txt"]}' 2>/dev/null | tail -1)
+echo "seed" > "$TEST_DIR/project/utf-seed.txt"
+git -C "$TEST_DIR/project" add utf-seed.txt
+git -C "$TEST_DIR/project" commit -q -m "feat: utf test seed" -m "Weave-ID: $UTF_ID"
+echo "own work" > "$TEST_DIR/project/café-own.txt"
+set +e
+OUTPUT=$(echo "{\"tool_name\":\"Bash\",\"tool_input\":{\"cmd\":\"wv done $UTF_ID\"}}" | bash "$HOOKS_DIR/pre-close-verification.sh" 2>/dev/null)
+set -e
+assert_contains "$OUTPUT" "Commit work before close" "pre-close: denies close when the node's own dirty file has a non-ASCII name"
+rm -f "$TEST_DIR/project/café-own.txt"
+git -C "$TEST_DIR/project" rm -q utf-seed.txt >/dev/null 2>&1 || true
+git -C "$TEST_DIR/project" commit -q -m "chore: clean up utf test fixture" >/dev/null 2>&1 || true
+"$WV" "done" "$UTF_ID" --skip-verification 2>/dev/null || true  # cleanup
+
 # wv-822bea/wv-37e2e0: metadata.touched_files is capped at 50 entries
 # (wv-touched-files.sh's WV_TOUCHED_NODE_CAP); node_files is the same
 # attribution written UNCAPPED. A node whose 51st touched file fell off the
@@ -1354,8 +1400,11 @@ fi
 
 # The install nudge is an advisory, so it must reach the agent: both hosts read
 # PostToolUse context only from hookSpecificOutput.additionalContext (wv-09aa6f).
+# The nudge fires only in the recorded install source (wv-3821ec), so record this
+# checkout as that source rather than depend on the operator's own config.
+mkdir -p "$TEST_DIR/potu-cfg"; printf '%s\n' "$PROJECT_ROOT" > "$TEST_DIR/potu-cfg/source-path"
 OUTPUT=$(jq -cn --arg p "$PROJECT_ROOT/scripts/wv" '{tool_name:"Edit",tool_input:{file_path:$p},tool_response:{success:true}}' \
-    | (cd "$PROJECT_ROOT" && bash "$HOOKS_DIR/post-edit-lint.sh") 2>/dev/null || true)
+    | (cd "$PROJECT_ROOT" && WV_CONFIG_DIR="$TEST_DIR/potu-cfg" bash "$HOOKS_DIR/post-edit-lint.sh") 2>/dev/null || true)
 assert_contains "$(jq -r '.hookSpecificOutput.additionalContext // empty' <<<"$OUTPUT" 2>/dev/null)" "Edited installed source" \
     "post-edit-lint: the install nudge is hookSpecificOutput.additionalContext"
 
@@ -1530,7 +1579,7 @@ git -C "$TEST_DIR/project" commit -m "ahead of upstream" -q 2>/dev/null
 rm -rf "$_FAKE_REMOTE"
 
 set +e
-STDERR_TMP=$(mktemp)
+STDERR_TMP=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 OUTPUT=$(echo '{}' | bash "$HOOKS_DIR/stop-check.sh" 2>"$STDERR_TMP")
 EXIT_CODE=$?
 STDERR_OUT=$(cat "$STDERR_TMP"); rm -f "$STDERR_TMP"
@@ -1577,7 +1626,7 @@ assert_equals "block" "$(printf '%s' "$OUTPUT" | jq -r '.decision' 2>/dev/null)"
 rm -f "$(WV_PROJECT_DIR="$TEST_DIR/project" "$WV" hotzone --db 2>/dev/null | xargs dirname 2>/dev/null)/.stop_check_lock" 2>/dev/null || true
 echo "mid-edit" > "$TEST_DIR/project/mid-edit.txt"
 set +e
-STDERR_TMP=$(mktemp)
+STDERR_TMP=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 OUTPUT=$(echo '{}' | bash "$HOOKS_DIR/stop-check.sh" 2>"$STDERR_TMP")
 EXIT_CODE=$?
 STDERR_OUT=$(cat "$STDERR_TMP"); rm -f "$STDERR_TMP"
@@ -1618,7 +1667,7 @@ stop_holder() { kill "$HOLD_PID" 2>/dev/null; wait "$HOLD_PID" 2>/dev/null || tr
 run_stop() {
     local err
     rm -f "$SC_LOCK"
-    err=$(mktemp)
+    err=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     set +e
     OUTPUT=$(echo '{}' | bash "$HOOKS_DIR/stop-check.sh" 2>"$err")
     set -e
@@ -1659,6 +1708,40 @@ kill "$(cat "$SLOW_REMOTE/hook.pid" 2>/dev/null)" "$PUSH_PID" 2>/dev/null || tru
 wait "$PUSH_PID" 2>/dev/null || true
 rm -f "$SC_LOCK"
 
+# A background suite run in this checkout is work the node waits on (wv-fd23ee):
+# the guard used to block every turn of it. The suite file lives outside the
+# project so the tree stays clean; the run's working directory is the project.
+SLOW_SUITE_DIR="$TEST_DIR/slow-suites/tests"
+mkdir -p "$SLOW_SUITE_DIR"
+printf '#!/bin/bash\nsleep 60\n' > "$SLOW_SUITE_DIR/test-slow.sh"
+(cd "$TEST_DIR/project" && exec bash ../slow-suites/tests/test-slow.sh) &
+SUITE_PID=$!
+for _ in $(seq 50); do
+    suite_args=$(ps -o args= -p "$SUITE_PID" 2>/dev/null || true)
+    grep -q test-slow.sh <<< "$suite_args" && break
+    sleep 0.1
+done
+run_stop
+assert_equals "" "$OUTPUT" "stop-check: an open node waiting on a background suite run is not blocked"
+assert_contains "$STDERR_OUT" "pid $SUITE_PID" "stop-check: the allowed stop names the suite run"
+kill "$SUITE_PID" 2>/dev/null; wait "$SUITE_PID" 2>/dev/null || true
+
+# A wait the agent declares on its node: allowed while the pid lives, and a
+# dead pid declares nothing, so the block returns.
+OWN_NODE=$(WV_PROJECT_DIR="$TEST_DIR/project" "$WV" query status=active --format=json 2>/dev/null \
+    | jq -r --arg me "$WV_AGENT_ID" '[.[] | select(.metadata.claimed_by == $me)][0].id')
+sleep 60 &
+WAIT_PID=$!
+"$WV" update "$OWN_NODE" --metadata="{\"waiting_on\":{\"pid\":$WAIT_PID,\"what\":\"profiling run\"}}" >/dev/null 2>&1
+run_stop
+assert_equals "" "$OUTPUT" "stop-check: a live declared wait is not blocked"
+assert_contains "$STDERR_OUT" "waits on pid $WAIT_PID (profiling run)" "stop-check: the allowed stop names the declared wait"
+kill "$WAIT_PID" 2>/dev/null; wait "$WAIT_PID" 2>/dev/null || true
+run_stop
+assert_equals "block" "$(printf '%s' "$OUTPUT" | jq -r '.decision' 2>/dev/null)" \
+    "stop-check: a declared wait on a dead pid still blocks"
+rm -f "$SC_LOCK"
+
 # --- stop-check.sh: a guard that cannot load does not pass silently (wv-c7d114) ---
 # A copy of the hook with no loadable lib anywhere it looks: the nearest copy is
 # half-installed (defines no wv_stop_guard), the repo and HOME copies are absent.
@@ -1669,7 +1752,7 @@ mkdir -p "$_sc_broken/hooks" "$_sc_broken/lib" "$_sc_broken/home"
 cp "$HOOKS_DIR/stop-check.sh" "$_sc_broken/hooks/stop-check.sh"
 echo ': half-installed' > "$_sc_broken/lib/wv-lifecycle-end.sh"
 set +e
-STDERR_TMP=$(mktemp)
+STDERR_TMP=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 OUTPUT=$(echo '{}' | HOME="$_sc_broken/home" bash "$_sc_broken/hooks/stop-check.sh" 2>"$STDERR_TMP")
 EXIT_CODE=$?
 STDERR_OUT=$(cat "$STDERR_TMP"); rm -f "$STDERR_TMP"
@@ -1679,7 +1762,7 @@ assert_equals "block" "$(printf '%s' "$OUTPUT" | jq -r '.decision' 2>/dev/null)"
     "stop-check: an unloadable guard blocks the first stop instead of passing silently"
 assert_contains "$STDERR_OUT" "could not be loaded" "stop-check: an unloadable guard warns on stderr"
 set +e
-STDERR_TMP=$(mktemp)
+STDERR_TMP=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 OUTPUT=$(echo '{"stop_hook_active": true}' | HOME="$_sc_broken/home" bash "$_sc_broken/hooks/stop-check.sh" 2>"$STDERR_TMP")
 EXIT_CODE=$?
 STDERR_OUT=$(cat "$STDERR_TMP"); rm -f "$STDERR_TMP"

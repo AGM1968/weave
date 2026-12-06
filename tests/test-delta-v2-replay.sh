@@ -9,7 +9,7 @@ export WV_CALL_SOURCE=test
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPLAY="$ROOT/scripts/lib/wv-delta-v2-replay.py"
 
-TMP=$(mktemp -d)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 DB="$TMP/replay.db"
 OPS="$TMP/ops"
@@ -1324,7 +1324,9 @@ mkdir -p "$REPO"
   git config user.name Tester
   common=(WV_HOT_ZONE="$HOT" WV_AUTO_CHECKPOINT=0 WV_SYNC_INTERVAL=0)
   env "${common[@]}" "$ROOT/scripts/wv" init >/dev/null
-  tgt=$(env "${common[@]}" "$ROOT/scripts/wv" add "dispatch target" --status=todo --criteria=c --risks=low | grep -o 'wv-[a-f0-9]\{6\}' | sed -n 1p)
+  # The id from --json, never grepped from the human output, where a duplicate
+  # refusal prints the matched node's id (wv-1e7e77).
+  tgt=$(env "${common[@]}" "$ROOT/scripts/wv" add "dispatch target" --status=todo --criteria=c --risks=low --json 2>/dev/null | jq -r '.id // empty')
   env "${common[@]}" "$ROOT/scripts/wv" sync >/dev/null 2>&1 || true
   echo "$tgt" > "$TMP/tgt-id"
 )
@@ -1443,6 +1445,57 @@ lw_named=$(printf '%s' "$lw" | jq -c '[(.lost_writes // [])[] | [.entity, .field
 [ "$(disp "$lw" "$LW_OPS/fork-branch.json")" = "precondition_conflict" ] \
     && ok "...the losing op's disposition is unchanged" \
     || bad "...the losing op's disposition is unchanged (got $(disp "$lw" "$LW_OPS/fork-branch.json"))"
+
+# wv-d53356: an edit to a node another graph deleted has no row left to compare,
+# so lost_writes never saw it and the editing clone was not told. The replay
+# names it in dropped_writes when the tombstone is another actor's, or there is
+# no row and no tombstone at all (never in this graph: a patch must not land on
+# nothing silently, wv-30c9e3 B), and the op is within the snapshot lineage.
+# Not named: a clone deleting its own node, and an op older than the snapshot.
+DW_DB="$TMP/dropped-writes.db"
+DW_OPS="$TMP/dropped-writes-ops"
+mkdir -p "$DW_OPS"
+sqlite3 "$DW_DB" "
+CREATE TABLE nodes(id TEXT PRIMARY KEY, text TEXT, status TEXT DEFAULT 'todo', metadata TEXT DEFAULT '{}',
+    alias TEXT UNIQUE, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    lineage_actor TEXT NOT NULL DEFAULT '', lineage_seq INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE edges(source TEXT, target TEXT, type TEXT, weight REAL, context TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP, lineage_actor TEXT NOT NULL DEFAULT '',
+    lineage_seq INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(source, target, type));
+CREATE TABLE tombstones(kind TEXT NOT NULL CHECK(kind IN ('node','edge')), id TEXT NOT NULL,
+    lineage_seq INTEGER NOT NULL DEFAULT 0, lineage_actor TEXT NOT NULL DEFAULT '', PRIMARY KEY (kind, id));
+INSERT INTO tombstones(kind,id,lineage_seq,lineage_actor) VALUES
+  ('node','wv-gone',3,'agent-a'), ('node','wv-mine',3,'agent-b'), ('node','wv-old',3,'agent-a');
+"
+python3 - "$DW_OPS" <<'PY'
+import hashlib, json, pathlib, sys, uuid
+out = pathlib.Path(sys.argv[1])
+def canonical(v):
+    if v is None: return "null"
+    if isinstance(v, bool): return "true" if v else "false"
+    if isinstance(v, int): return str(v)
+    if isinstance(v, str): return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+    if isinstance(v, list): return "[" + ",".join(canonical(x) for x in v) + "]"
+    if isinstance(v, dict): return "{" + ",".join(canonical(str(k)) + ":" + canonical(v[k]) for k in sorted(v)) + "}"
+    raise TypeError(type(v).__name__)
+def write(name, node_id, seq, actor):
+    mutation = {"kind": "node_patch", "fields": {"text": {"expected": "base", "value": "edited by " + actor}}}
+    doc = {"format": "weave.delta.v2", "operation_id": str(uuid.uuid5(uuid.NAMESPACE_URL, "dw-" + name)),
+           "actor_id": actor, "actor_sequence": seq, "canonicalization": "weave.canonical-json.v1",
+           "payload": {"entity": {"kind": "node", "id": node_id}, "lineage": {"seq": seq, "actor": actor},
+                       "mutation": mutation}}
+    doc["operation_sha256"] = hashlib.sha256(canonical(doc).encode()).hexdigest()
+    (out / name).write_text(canonical(doc) + "\n", encoding="utf-8")
+write("gone-edit.json", "wv-gone", 3, "agent-b")   # another actor deleted it: named
+write("mine-edit.json", "wv-mine", 3, "agent-b")   # its own actor deleted it: not a loss
+write("old-edit.json", "wv-old", 1, "agent-b")     # older than the snapshot: not named again
+write("absent-edit.json", "wv-absent", 3, "agent-b")  # never in this graph, no tombstone: named (wv-30c9e3 B)
+PY
+dw=$(python3 "$REPLAY" "$DW_DB" "$DW_OPS"/*.json) || true
+dw_named=$(printf '%s' "$dw" | jq -c '[(.dropped_writes // [])[] | [.entity, .lineage[1], .deleted_by]]')
+[ "$dw_named" = '[["wv-absent","agent-b",null],["wv-gone","agent-b","agent-a"]]' ] \
+    && ok "edits to a node another graph deleted, or this graph never had, are named, and only those (wv-d53356, wv-30c9e3 B)" \
+    || bad "edits to a node another graph deleted, or this graph never had, are named, and only those (got $dw_named)"
 [ "$(sqlite3 "$LW_DB" "SELECT json_extract(metadata,'\$.p') FROM nodes WHERE id='wv-fork';")" = "main" ] \
     && ok "...and the graph keeps its own value" || bad "...and the graph keeps its own value"
 

@@ -4,7 +4,7 @@ export WV_TEST_SUITE=1  # the user's config.env cannot log this suite's wv calls
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT/scripts/lib/wv-delta-catalog.sh"
 source "$ROOT/scripts/lib/wv-checkpoint-generation.sh"
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX"); trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/weave/deltas/day"
 cat > "$TMP/weave/state.sql" <<'SQL'
 CREATE TABLE nodes (id TEXT PRIMARY KEY, text TEXT NOT NULL);

@@ -20,7 +20,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 source "$REPO_ROOT/scripts/lib/wv-lock.sh"  # flock(1) is util-linux; macOS has none (wv-412db3)
 WV="$REPO_ROOT/scripts/wv"
 
-T=$(mktemp -d)
+T=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'jobs -p | xargs -r kill 2>/dev/null; rm -rf "$T"' EXIT
 export WV_CONFIG_DIR="$T/cfg"
 export WV_AGENT_ID="retention-test"
@@ -216,6 +216,20 @@ refuses() {
     fi
     LAST_OUT="$out"
 }
+# The age mode is retired (wv-00a3ba): wv compact without --pre-cutover
+# deleted deltas by filename age with no proof they were durable. It now
+# refuses, names Stage A, and deletes nothing, old deltas included.
+copy r-agemode
+before=$(find .weave/deltas -name '*.sql' | sort | sha256sum)
+nold=$(find .weave/deltas/2026-08-01 -name '*.sql' | wc -l)
+rc=0; out=$("$WV" compact 2>&1) || rc=$?
+check "plain wv compact refuses (rc=$rc)" test "$rc" -ne 0
+check "...and names wv compact --pre-cutover" grep -q -- "--pre-cutover" <<< "$out"
+check "...and deletes no delta, the $nold old ones included" \
+    test "$(find .weave/deltas -name '*.sql' | sort | sha256sum)" = "$before"
+rc=0; out=$("$WV" compact --older-than=1 2>&1) || rc=$?
+check "...with the retired --older-than too (rc=$rc), nothing deleted" \
+    test "$rc" -ne 0 -a "$(find .weave/deltas -name '*.sql' | sort | sha256sum)" = "$before"
 copy r-nomarker; gitc rm -q .weave/causal-cutover; gitc commit -qm "drop marker"
 refuses "no cutover marker"
 copy r-badmarker; printf '{"schema":"weave.causal-cutover.v1","lineage_seq":"x"}\n' > .weave/causal-cutover

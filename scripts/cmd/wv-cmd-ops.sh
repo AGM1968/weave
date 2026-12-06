@@ -549,19 +549,52 @@ PYEOF
 cmd_edge_types() {
     local show_stats=0
     local json_out=0
+    local broken=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --stats) show_stats=1 ;;
             --json)  json_out=1 ;;
+            --broken) broken=1 ;;
             --help|-h)
-                echo "Usage: wv edge-types [--stats] [--json]"
-                echo "  --stats  Include live edge counts per type from the graph"
-                echo "  --json   Machine-readable output (implies --stats)"
+                echo "Usage: wv edge-types [--stats] [--json] [--broken]"
+                echo "  --stats   Include live edge counts per type from the graph"
+                echo "  --json    Machine-readable output (implies --stats)"
+                echo "  --broken  List every stored edge that breaks its type's invariant, with the repair for its class"
                 return 0 ;;
             -*) _wv_reject_arg edge-types "$1"; return 1 ;;  # wv-016983
         esac
         shift
     done
+
+    # Every violating edge and its repair (wv-f6dab8): doctor names five and
+    # points here. Fails closed: an unreadable graph is an error, not "none".
+    if [ "$broken" -eq 1 ]; then
+        local rows
+        if [ "$json_out" -eq 1 ]; then
+            rows=$(db_query "SELECT json_group_array(json_object('invariant', invariant, 'source', source,
+                    'target', target, 'type', type, 'repair', repair, 'note', note))
+                    FROM ($(wv_edge_violation_report_sql));") || {
+                echo -e "${RED}Error: could not read the graph's edges${NC}" >&2; return 1; }
+            printf '%s\n' "$rows"
+            return 0
+        fi
+        rows=$(db_query "SELECT invariant || char(31) || source || char(31) || target || char(31) || type
+                || char(31) || repair || char(31) || note FROM ($(wv_edge_violation_report_sql));") || {
+            echo -e "${RED}Error: could not read the graph's edges${NC}" >&2; return 1; }
+        if [ -z "$rows" ]; then
+            echo "Every stored edge keeps its type's invariant."
+            return 0
+        fi
+        echo "$(( $(wc -l <<< "$rows") )) stored edge(s) break their type's invariant:"
+        local inv src tgt typ repair note
+        while IFS=$'\x1f' read -r inv src tgt typ repair note; do
+            echo ""
+            echo -e "  ${YELLOW}${inv}${NC}  ${src} -> ${tgt} (${typ})"
+            echo "    repair: ${repair}"
+            echo "    ${note}"
+        done <<< "$rows"
+        return 0
+    fi
 
     [ "$json_out" -eq 1 ] && show_stats=1
 

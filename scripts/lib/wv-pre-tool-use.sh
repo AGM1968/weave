@@ -710,21 +710,24 @@ wv_ptu_close_guard() (
                 _agent_hook_progress "check commit hygiene"
                 # Refresh index to clear stat-only mtime changes (hooks touch themselves on invocation)
                 git -C "$WV_PROJECT_DIR" update-index --refresh >/dev/null 2>&1 || true
+                # -z, then lines: touched_files holds raw names, and line mode
+                # quoted a non-ASCII one, so a node's own dirty file never
+                # matched and closing passed with it uncommitted (wv-b2293f).
                 DIRTY_FILES=$(
                     {
-                        _agent_hook_run "git diff" git -C "$WV_PROJECT_DIR" diff --name-only 2>/dev/null || {
+                        _agent_hook_run "git diff" git -C "$WV_PROJECT_DIR" diff -z --name-only 2>/dev/null || {
                             rc=$?
                             [ "$rc" -eq 124 ] && _agent_hook_timeout_deny "git diff"
                         }
-                        _agent_hook_run "git diff --cached" git -C "$WV_PROJECT_DIR" diff --cached --name-only 2>/dev/null || {
+                        _agent_hook_run "git diff --cached" git -C "$WV_PROJECT_DIR" diff --cached -z --name-only 2>/dev/null || {
                             rc=$?
                             [ "$rc" -eq 124 ] && _agent_hook_timeout_deny "git diff --cached"
                         }
-                        _agent_hook_run "git ls-files" git -C "$WV_PROJECT_DIR" ls-files --others --exclude-standard 2>/dev/null || {
+                        _agent_hook_run "git ls-files" git -C "$WV_PROJECT_DIR" ls-files -z --others --exclude-standard 2>/dev/null || {
                             rc=$?
                             [ "$rc" -eq 124 ] && _agent_hook_timeout_deny "git ls-files"
                         }
-                    } | sort -u | grep -v '^$' \
+                    } | tr '\0' '\n' | sort -u | grep -v '^$' \
                       | grep -v '^\.weave/' \
                       | grep -v '^\.claude/hooks/' \
                       | grep -v '^\.claude/skills/' \

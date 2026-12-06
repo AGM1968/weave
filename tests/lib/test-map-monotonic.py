@@ -97,9 +97,9 @@ def targeted(path: str, mapping: RouteMap) -> set[str]:
 
 def tracked_paths(repo: Path) -> set[str]:
     result = subprocess.run(
-        ["git", "ls-files"], cwd=repo, check=True, capture_output=True, text=True
+        ["git", "ls-files", "-z"], cwd=repo, check=True, capture_output=True, text=True
     )
-    return set(result.stdout.splitlines())
+    return {p for p in result.stdout.split("\0") if p}  # -z: no quoting of special bytes (wv-b2293f)
 
 
 RETIREMENT = re.compile(r"^(wv-[0-9a-f]{6}) +(\S+) *= *(\S.*)$")

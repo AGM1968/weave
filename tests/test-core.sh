@@ -193,7 +193,7 @@ test_init_recovery() {
 
     # Set up isolated test env with git repo (needed for WEAVE_DIR resolution)
     local INIT_TEST_DIR
-    INIT_TEST_DIR=$(mktemp -d)
+    INIT_TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     local OLD_HOT="$WV_HOT_ZONE"
     local OLD_DB="$WV_DB"
     local OLD_PROJECT="${WV_PROJECT_DIR:-}"
@@ -251,8 +251,8 @@ test_leaked_env_overrides_are_ignored_across_repos() {
     echo "==============================================================="
 
     local source_repo target_repo old_hot old_db old_project
-    source_repo=$(mktemp -d)
-    target_repo=$(mktemp -d)
+    source_repo=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
+    target_repo=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     old_hot="${WV_HOT_ZONE:-}"
     old_db="${WV_DB:-}"
     old_project="${WV_PROJECT_DIR:-}"
@@ -319,7 +319,7 @@ test_codex_runtime_uses_tmp_hot_zone() {
     echo "================================================"
 
     local repo hot uid zone_root
-    repo=$(mktemp -d)
+    repo=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     cd "$repo"
     git init -q
 
@@ -563,6 +563,26 @@ test_done() {
     assert_contains "$flags_only_meta" "flags-only closes retain metadata" "flags-only --pattern persists"
     assert_contains "$flags_only_meta" "never close successfully with empty fields" "flags-only --pitfall persists"
 
+    # wv-95f922: a repeated marker was assigned, not appended, so only the last
+    # pitfall: survived; an unmarked segment joined pitfall whatever preceded it.
+    local rep_id rep_meta cont_id cont_meta
+    rep_id=$("$WV" add "Task with a repeated learning marker" --force 2>&1 | node_id_from_output)
+    "$WV" "done" "$rep_id" \
+        --learning="pitfall: first trap | pattern: the shape | pitfall: second trap" >/dev/null 2>&1
+    rep_meta=$("$WV" show "$rep_id" --json 2>&1 | jq -r '.metadata | if type == "string" then fromjson else . end')
+    assert_equals "first trap | second trap" "$(jq -r '.pitfall // "MISSING"' <<< "$rep_meta")" \
+        "done --learning keeps both pitfall: segments, in order"
+    assert_equals "the shape" "$(jq -r '.pattern // "MISSING"' <<< "$rep_meta")" \
+        "done --learning keeps the pattern: between two pitfalls on its own"
+    cont_id=$("$WV" add "Task with a continued learning segment" --force 2>&1 | node_id_from_output)
+    "$WV" "done" "$cont_id" \
+        --learning="pitfall: a trap | decision: the call | because of the trap" >/dev/null 2>&1
+    cont_meta=$("$WV" show "$cont_id" --json 2>&1 | jq -r '.metadata | if type == "string" then fromjson else . end')
+    assert_equals "the call | because of the trap" "$(jq -r '.decision // "MISSING"' <<< "$cont_meta")" \
+        "done --learning joins an unmarked segment to the marker before it"
+    assert_equals "a trap" "$(jq -r '.pitfall // "MISSING"' <<< "$cont_meta")" \
+        "done --learning leaves an earlier pitfall: without a later continuation"
+
     # Done with learning/evidence file inputs for agent-safe large text
     local learning_file evidence_file file_done_id file_done_output file_done_meta
     learning_file="$TEST_DIR/done-learning.txt"
@@ -773,6 +793,10 @@ test_done() {
     printf '%s\n' 'agent close verification passed' > "$ship_agent_evidence"
 
     ship_agent_id=$("$WV" add "Ship agent complete" --force 2>&1 | node_id_from_output)
+    # wv-b2293f: ship-agent attributes files committed since the node began;
+    # line mode stored a non-ASCII path in git's quoted form, a name no file has.
+    printf 'x\n' > "$ship_repo/café-ship.txt"
+    git add "café-ship.txt" && git -c core.hooksPath=/dev/null commit -q -m "non-ASCII file"
     ship_agent_exit=0
     ship_agent_output=$("$WV" ship-agent "$ship_agent_id" --learning-file="$ship_agent_learning" --verification-method="make check" --verification-evidence-file="$ship_agent_evidence" --no-overlap-check --json 2>&1) || ship_agent_exit=$?
     assert_equals "0" "$ship_agent_exit" "ship-agent succeeds with file-backed learning and verification inputs"
@@ -785,6 +809,9 @@ test_done() {
     local ship_agent_meta
     ship_agent_meta=$("$WV" show "$ship_agent_id" --json 2>&1)
     assert_contains "$ship_agent_meta" '"status":"done"' "ship-agent closes the node"
+    assert_equals "café-ship.txt" \
+        "$(sqlite3 "$WV_DB" "SELECT path FROM node_files WHERE node_id='$ship_agent_id' AND path LIKE '%ship.txt%';" 2>/dev/null)" \
+        "ship-agent attributes a non-ASCII committed file by its own name"
 
     git remote remove origin >/dev/null 2>&1 || true
     local ship_local_id ship_local_exit ship_local_meta ship_local_status
@@ -1345,7 +1372,7 @@ CODEXFAKE
     # trust per event; the trust cases themselves are tests/test-doctor-codex-trust.sh
     # (wv-f838ba).
     printf '%s\n' '{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"x --format=host"}]}],"PreToolUse":[{"hooks":[{"type":"command","command":"x --format=host"}]}],"PostToolUse":[{"hooks":[{"type":"command","command":"x"}]}],"PreCompact":[{"hooks":[{"type":"command","command":"x"}]}],"Stop":[{"hooks":[{"type":"command","command":"x --format=host"}]}]}}' > .codex/hooks.json
-    doctor_json=$(CODEX_HOME="$(mktemp -d)" "$WV" doctor --agent --json 2>&1)
+    doctor_json=$(CODEX_HOME="$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")" "$WV" doctor --agent --json 2>&1)
     codex_hooks_detail=$(echo "$doctor_json" | jq -r '.checks[] | select(.check=="codex hooks") | .detail // empty' 2>/dev/null || echo "")
     assert_contains "$codex_hooks_detail" "pending trust for: SessionStart" \
         "doctor --agent reports pending trust per event for an untrusted Codex hooks config"
@@ -1572,7 +1599,7 @@ test_update_metadata_merge() {
     # Case G — file-backed metadata avoids shell-quoting hazards for larger JSON.
     local id7 meta_file
     id7=$("$WV" add "file metadata" --force 2>&1 | node_id_from_output)
-    meta_file=$(mktemp)
+    meta_file=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     printf '%s\n' '{"from_file":{"path":"ok","count":2}}' > "$meta_file"
     "$WV" update "$id7" --metadata-file "$meta_file" >/dev/null 2>&1
     rm -f "$meta_file"
@@ -1688,7 +1715,7 @@ test_update_metadata_portability() {
     echo "============================================================"
 
     local sandbox source_repo snapshot_repo delta_repo source_hot
-    sandbox=$(mktemp -d)
+    sandbox=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     source_repo="$sandbox/source"
     snapshot_repo="$sandbox/snapshot"
     delta_repo="$sandbox/delta"
@@ -3460,7 +3487,7 @@ test_delta_filename_carries_identity() {
     # Behavioral, not a source grep: auto_sync is disabled under a custom WV_DB
     # (the suite sets one), so run in an isolated hot-zone-only sandbox where real
     # delta changesets are emitted, then read the identity straight off the names.
-    local sandbox; sandbox=$(mktemp -d)
+    local sandbox; sandbox=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     local -a E=(env -u WV_DB -u WV_DB_CUSTOM
                 "WV_PROJECT_DIR=$sandbox" "WV_HOT_ZONE=$sandbox/hz"
                 WV_REQUIRE_LEARNING=0 WV_AUTO_SYNC=1 WV_SYNC_INTERVAL=0)

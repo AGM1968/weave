@@ -6,6 +6,10 @@
 .weave/nodes.jsonl merge=ours -diff linguist-generated
 .weave/edges.jsonl merge=ours -diff linguist-generated
 .weave/quality-adjudications.jsonl merge=union
+# The prune archive (wv-9aba8b): two clones that prune on the same day append
+# to one dated file; union keeps both sides' rows, readers take the latest row
+# per node.
+.weave/archive/*.jsonl merge=union
 .weave/breadcrumbs.md merge=ours
 # Session trails: notes and completion records from both sides are kept, the
 # generated sections are ours until the next save regenerates them (wv-8595fb).

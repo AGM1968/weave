@@ -403,6 +403,49 @@ gate_entry_points_preflight() {
     gate_entry_points "${files[@]}"
 }
 
+# _gate_hook_shell_libs <tree> — the pre-commit hook and every library loaded
+# into its shell on that tree, derived from the code, never from the contract:
+# a line that sources a file, or assigns a name it then sources, and names
+# ".../wv-*.sh" loads scripts/lib/<name> when the tree has it, followed through
+# each library loaded. The same derivation as hook_shell_libs in
+# tests/fixtures/gate-lanes/setup.sh, which the suites check it against.
+_gate_hook_shell_libs() {
+    local tree=$1 rel name i=0
+    local -a todo=(scripts/hooks/pre-commit-weave.sh)
+    local -A seen=()
+    while [ "$i" -lt "${#todo[@]}" ]; do
+        rel=${todo[$i]}
+        i=$((i + 1))
+        [ -z "${seen[$rel]:-}" ] || continue
+        seen[$rel]=1
+        printf '%s\n' "$rel"
+        while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            git cat-file -e "$tree:scripts/lib/$name" 2>/dev/null && todo+=("scripts/lib/$name")
+        done < <(git cat-file -p "$tree:$rel" 2>/dev/null \
+            | grep -vE '^[[:space:]]*#' | sed 's/ #.*//' \
+            | grep -E '(^|[[:space:];&|(!])(source|\.)[[:space:]]+"|^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=' \
+            | grep -oE '"[^"]*/wv-[A-Za-z0-9.-]+\.sh"' \
+            | sed -E 's#^.*/(wv-[A-Za-z0-9.-]+\.sh)"$#\1#')
+    done
+}
+
+# _gate_hook_shell_check <base contract json> — boundary rule 3 at admission
+# (wv-bb8b9e): every library the staged hook's shell loads is invoking in
+# HEAD's contract, so its change reruns its lane. Suites checked this
+# (test-gate-lanes R3, test-gate-roles roles-1) only when routed, and a commit
+# that made a hook library load a new one routed neither (b6b2adaf5).
+_gate_hook_shell_check() {
+    local tree libs missing
+    tree=$(gate_side_tree index) || { _GATE_ROLES_WHY="could not resolve the index tree"; return 1; }
+    libs=$(_gate_hook_shell_libs "$tree")
+    [ -n "$libs" ] || { _GATE_ROLES_WHY="could not derive the libraries the staged pre-commit hook loads"; return 1; }
+    missing=$(grep -vxF -f <(jq -r '.invoking[]' <<< "$1") <<< "$libs" | paste -sd' ' -) || true
+    [ -z "$missing" ] && return 0
+    _GATE_ROLES_WHY="the staged pre-commit hook's shell loads $missing, which HEAD's gate role contract does not list as invoking, so a change to it would share HEAD's results instead of rerunning its lane; add it to .invoking in $GATE_ROLES_PATH in an earlier commit (boundary rule 3)"
+    return 1
+}
+
 gate_roles_check() {
     _GATE_ROLES_WHY=""
     local base_json idx_json rc=0 lost side tree hits line file ref ev json root rec=""
@@ -564,6 +607,7 @@ gate_roles_check() {
             return 1
         done <<< "$hits"
     done
+    _gate_hook_shell_check "$base_json" || return 1
     if [ -n "$rec" ]; then
         echo "⚠ Weave pre-commit: role transition is covered by $rec; traceability, not approval, and the current gate still judges this commit" >&2
     fi
@@ -641,6 +685,29 @@ _gate_lane_build() {
     esac
 }
 
+# _gate_lane_counts <outcomes-file> — "<reused> <ran>": the suites a lane's
+# pool reused and ran, from the outcome lines it wrote (wv-e7456f). Nothing
+# when the lane wrote no file: a hook before wv-e7456f, or one that could not
+# create it. An unreadable file is the same nothing, never "0 0".
+_gate_lane_counts() {
+    [ -f "$1" ] && [ -r "$1" ] || return 0
+    awk -F'\t' '$2 == "reused" { u++ } $2 == "ran" { r++ } END { printf "%d %d\n", u, r }' "$1" 2>/dev/null || true
+}
+
+# _gate_lane_said <outcomes-file> <reuse-mark> — what the lane's progress line
+# says it did: its counts, or, without them, only what it was allowed.
+_gate_lane_said() {
+    local counts
+    counts=$(_gate_lane_counts "$1")
+    if [ -n "$counts" ]; then
+        echo "reused ${counts% *} and ran ${counts#* } suite(s)"
+    elif [ "$2" = 1 ]; then
+        echo "suite counts unrecorded, reuse allowed"
+    else
+        echo "suite counts unrecorded, reuse off"
+    fi
+}
+
 # _gate_lanes_first_refusal <root> <launched> — the index of the first of the
 # <launched> lanes under <root> that finished and refused, or nothing.
 _gate_lanes_first_refusal() {
@@ -710,6 +777,15 @@ gate_lanes_run() {
             *) jq -se --arg f "$f" "length == 1 and (.[0] | $_GATE_AUTHORITY_JQ"' (.invoking | index($f) == null)
                     and ([authority[][]] | index($f) != null))' ;;
         esac >/dev/null 2>&1 <<< "$_GATE_ROLES_JSON" && reuse=1
+        # keyed: the frozen key holds this file's lane copy, so the lane may
+        # record and reuse by key; true for scripts/ and invoking files only
+        # (wv-f098ab). Undeclared external files stay on the reuse switch.
+        keyed=0
+        case "$f" in
+            scripts/*) keyed=1 ;;
+            *) jq -se --arg f "$f" 'length == 1 and (.[0] | .invoking | index($f) != null)' \
+                    >/dev/null 2>&1 <<< "$_GATE_ROLES_JSON" && keyed=1 ;;
+        esac
         # The lane mark is history (HEAD); a recovery run's lanes also carry
         # its execution tree, the code they were built from.
         if [ -n "${_PC_EXEC_TREE:-}" ]; then
@@ -718,7 +794,7 @@ gate_lanes_run() {
         fi
         printf '%s\n' "$WV_GATE_BASE" > "$root/$i/weave-gate-lane" \
             || { echo "gate_lanes_run: mark base for $f (status $?) — refusing" >&2; return 1; }
-        printf 'path=%s\ntree=%s\nreuse=%s\n' "$f" "$WV_GATE_TREE" "$reuse" > "$root/$i/weave-gate-candidate" \
+        printf 'path=%s\ntree=%s\nreuse=%s\nkeyed=%s\n' "$f" "$WV_GATE_TREE" "$reuse" "$keyed" > "$root/$i/weave-gate-candidate" \
             || { echo "gate_lanes_run: mark candidate for $f (status $?) — refusing" >&2; return 1; }
         reuses[i]=$reuse
     done
@@ -791,8 +867,10 @@ gate_lanes_run() {
             continue
         fi
         # Per-lane cost, so a lane that reruns its suites is measured on its
-        # own rather than hidden in the total (wv-7ee8fe).
-        hook_progress "candidate lane ${files[$i]}: $([ "${reuses[$i]}" = 1 ] && echo "reused HEAD's suite results" || echo "reran its suites") from $jobs shared suite slot(s) in $(cat "$root/$i/ms" 2>/dev/null || echo "?")ms"
+        # own rather than hidden in the total (wv-7ee8fe). What it did comes
+        # from its pool's suite outcomes (wv-e7456f), not from whether reuse
+        # was allowed: an allowed lane can rerun, a keyed one can reuse.
+        hook_progress "candidate lane ${files[$i]}: $(_gate_lane_said "$root/$i/outcomes" "${reuses[$i]}") from $jobs shared suite slot(s) in $(cat "$root/$i/ms" 2>/dev/null || echo "?")ms"
         if [ "$(cat "$root/$i/rc" 2>/dev/null)" = "0" ]; then
             _GATE_LANES_DONE="${_GATE_LANES_DONE:+$_GATE_LANES_DONE,}${files[$i]}"
             continue
@@ -821,13 +899,18 @@ gate_lanes_run() {
     # so without this their time is the unattributed tail of the gate's wall
     # time (wv-241d5f). One object per lane, the ms and rc the lines above print.
     _GATE_LANES_T0=$t0
+    # reuse_allowed is the lane's reuse mark; suites_reused and suites_ran are
+    # counted from its pool's outcomes, absent when the lane's hook wrote none
+    # (wv-e7456f). The old reused field held the mark and read as a result.
     _GATE_LANES_RUNS=$(for i in "${!files[@]}"; do
-        jq -cn --arg path "${files[$i]}" --arg reused "${reuses[$i]}" --arg ms "$(cat "$root/$i/ms" 2>/dev/null)" \
+        jq -cn --arg path "${files[$i]}" --arg allowed "${reuses[$i]}" --arg ms "$(cat "$root/$i/ms" 2>/dev/null)" \
             --arg jobs "$jobs" --arg rc "$(cat "$root/$i/rc" 2>/dev/null)" --arg sched "$GATE_LANES_SCHEDULER" \
             --arg clock "$(cat "$root/$i/clock" 2>/dev/null || echo unknown)" \
             --arg stopped "$([ ! -f "$root/$i/rc" ] && [ -f "$root/$i/stopped" ] && echo 1)" \
-            '{path:$path, reused:($reused == "1"), ms:($ms | tonumber? // null),
+            --arg counts "$(_gate_lane_counts "$root/$i/outcomes")" \
+            '{path:$path, reuse_allowed:($allowed == "1"), ms:($ms | tonumber? // null),
               jobs:($jobs | tonumber? // null), rc:($rc | tonumber? // null), scheduler:$sched, clock:$clock}
+             + (if $counts == "" then {} else ($counts | split(" ") | {suites_reused:(.[0] | tonumber), suites_ran:(.[1] | tonumber)}) end)
              + (if $stopped == "1" then {stopped:true} else {} end)'
     done | jq -cs '.' 2>/dev/null) || _GATE_LANES_RUNS=""
     rm -rf "$root"

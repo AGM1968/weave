@@ -1,0 +1,370 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "weave.work-queue.v1",
+  "$comment": "Work-order queue document (wv-56cb66, queue S2b of the work-order proposal wv-c918c4): the classification of every node of one facts document (contracts/queue-classification-v1.schema.json) with an order for each runnable item and the queue identity. The order object keeps every field of contracts/work-order-policy.json order.fields apart; there is no composite score. queue_identity binds the graph, policy and options identities; no generated time appears anywhere in the document. Emitted by wv_work_queue_json (scripts/lib/wv-ready-facts.sh); rendered by wv queue (S2c, wv-d8e957), which recomputes nothing.",
+  "$defs": {
+    "node_id": {
+      "type": "string",
+      "pattern": "^wv-[a-f0-9]{4,6}$"
+    },
+    "reason": {
+      "type": "object",
+      "required": ["applies_to", "code", "confidence", "evidence", "source"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "active_deferral",
+            "all_children_done_parent_open",
+            "approval_required",
+            "claimed_by_live_other",
+            "claimed_by_other",
+            "claimed_by_other_liveness_unknown",
+            "claimed_by_own_earlier_session",
+            "claimed_by_self",
+            "competing_open_plans",
+            "container_has_open_children",
+            "directly_unblocks",
+            "environment_unavailable",
+            "environment_unknown",
+            "formal_blocker",
+            "high_risk_orphan",
+            "implementation_commits_exist",
+            "invalid_metadata_shape",
+            "kind_not_ready_work",
+            "missing_done_criteria",
+            "missing_semantic_edge",
+            "overlap_candidate",
+            "path_to_priority_root",
+            "reserved_slot",
+            "source_in_evidence_closure",
+            "superseded_open",
+            "suspicious_criteria_cardinality",
+            "text_says_blocked_without_edge",
+            "unmapped_test_cost",
+            "declared_work_class",
+            "kind_decision",
+            "no_open_children_or_unblocks",
+            "no_precedence_rule",
+            "no_semantic_edge",
+            "work_class_unknown",
+            "explicit_priority",
+            "observed_session_affinity",
+            "priority_default_band"
+          ]
+        },
+        "confidence": {
+          "enum": ["high", "medium", "low"]
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "applies_to": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "disposition",
+              "work_class",
+              "leverage",
+              "order.explicit_priority",
+              "order.prerequisite_rank",
+              "order.direct_unblocks",
+              "order.downstream_criticality",
+              "order.evidence_stage",
+              "order.session_file_affinity"
+            ]
+          }
+        },
+        "evidence": {
+          "type": "object"
+        }
+      }
+    },
+    "item": {
+      "type": "object",
+      "required": ["caveats", "disposition", "leverage", "node_id", "order", "probes", "reasons", "work_class"],
+      "additionalProperties": false,
+      "properties": {
+        "node_id": {
+          "$ref": "#/$defs/node_id"
+        },
+        "disposition": {
+          "enum": ["runnable", "coordinate", "blocked", "reconcile", "container", "deferred"]
+        },
+        "work_class": {
+          "enum": [
+            "decision",
+            "implementation",
+            "verification",
+            "evidence",
+            "publication",
+            "closure",
+            "campaign",
+            "unknown"
+          ]
+        },
+        "leverage": {
+          "enum": ["leaf", "unblocker", "root", "container", "orphan"]
+        },
+        "reasons": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/reason"
+          }
+        },
+        "caveats": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reason"
+          }
+        },
+        "probes": {
+          "$comment": "The commands a reason or caveat names as evidence.probe, unique and sorted: what an agent runs to settle what the queue cannot decide. None is invented beyond the reasons.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "order": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/order"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "sha": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "order": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "created_at",
+        "direct_unblocks",
+        "downstream_criticality",
+        "evidence_stage",
+        "explicit_priority",
+        "prerequisite_rank",
+        "session_file_affinity",
+        "stream_rank",
+        "tie_break"
+      ],
+      "properties": {
+        "explicit_priority": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "stream_rank": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "prerequisite_rank": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "direct_unblocks": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "downstream_criticality": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "evidence_stage": {
+          "enum": ["source_edit", "none", "recapture"]
+        },
+        "session_file_affinity": {
+          "type": ["integer", "null"],
+          "minimum": 0
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "tie_break": {
+          "$ref": "#/$defs/node_id"
+        }
+      }
+    }
+  },
+  "type": "object",
+  "required": ["actor", "bounds", "items", "policy", "queue_identity", "repository", "schema", "selection", "summary"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "weave.work-queue.v1"
+    },
+    "queue_identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["graph_identity", "identity_sha256", "options_identity", "policy_identity"],
+      "properties": {
+        "policy_identity": {
+          "$ref": "#/$defs/sha"
+        },
+        "graph_identity": {
+          "$ref": "#/$defs/sha"
+        },
+        "options_identity": {
+          "$ref": "#/$defs/sha"
+        },
+        "identity_sha256": {
+          "$ref": "#/$defs/sha"
+        }
+      }
+    },
+    "actor": {
+      "type": "object",
+      "required": ["id", "legacy", "liveness_scope", "roles", "session"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": ["string", "null"]
+        },
+        "session": {
+          "type": ["string", "null"]
+        },
+        "legacy": {
+          "type": ["string", "null"]
+        },
+        "roles": {
+          "$comment": "The approval roles the repository configuration names this actor as holding (approvers in .weave/work-order.json, S3b wv-df53b7); empty when it names none.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "liveness_scope": {
+          "const": "local"
+        }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "schema"],
+      "properties": {
+        "schema": {
+          "const": "weave.work-order-policy.v1"
+        },
+        "contract_version": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "selection": {
+      "$comment": "Which open nodes the document holds (wv-d8e957): subtree and stream are the selection options (null when unset) and are bound into the options identity. open_nodes counts every open node, selected the items kept. stream_undeclared counts the subtree's open nodes that declare no work_stream (null when no stream is selected), so a stream with no members is told apart from a graph that declares no streams. A selection keeps items; it never reorders or reclassifies one.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["open_nodes", "selected", "stream", "stream_undeclared", "subtree"],
+      "properties": {
+        "subtree": {
+          "oneOf": [{ "$ref": "#/$defs/node_id" }, { "type": "null" }]
+        },
+        "stream": {
+          "type": ["string", "null"],
+          "minLength": 1
+        },
+        "open_nodes": { "type": "integer", "minimum": 0 },
+        "selected": { "type": "integer", "minimum": 0 },
+        "stream_undeclared": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "repository": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "approvers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^\\S+$" }
+          }
+        },
+        "stream_order": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "display_bounds": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "runnable": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "other": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
+    },
+    "bounds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["other", "runnable"],
+      "properties": {
+        "runnable": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "other": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blocked", "container", "coordinate", "deferred", "reconcile", "runnable"],
+      "properties": {
+        "reconcile": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "blocked": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "deferred": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "coordinate": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "container": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "runnable": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/item"
+      }
+    }
+  }
+}

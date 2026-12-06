@@ -1387,6 +1387,52 @@ def _lost_writes(conn: sqlite3.Connection, op_paths: list[Path],
     return lost
 
 
+def _dropped_writes(conn: sqlite3.Connection, op_paths: list[Path],
+                    results_by_path: dict[str, dict[str, Any]], since: int) -> list[dict[str, Any]]:
+    """Node writes that did not land because another graph deleted the node (wv-d53356).
+
+    A patch or create of a node that is now absent with a tombstone, refused
+    (precondition_conflict) or skipped as superseded, is an edit the deletion
+    dropped. _lost_writes skips it (there is no current row to compare), so the
+    clone that made the edit was never told. Scoped like --strict-since
+    snapshot: only ops whose lineage seq is at or after the highest lineage the
+    loaded snapshot held, so the edit is named on the load after the merge and
+    stops once the graph moves past it; the op stays in the catalog for good.
+    A tombstone written by the op's own actor is the clone deleting its own
+    node, not a loss. An absent node with no tombstone at all (this graph never
+    had it, or a peer removed it without one) is reported too, deleted_by None:
+    a patch reaching a row the receiver lacks is refused, and it must be named,
+    never applied to nothing silently (owner ruling on wv-30c9e3, point B).
+    """
+    dropped: list[dict[str, Any]] = []
+    for path in op_paths:
+        disposition = results_by_path.get(str(path), {}).get("disposition")
+        if disposition not in ("precondition_conflict", "skipped_superseded"):
+            continue
+        try:
+            op = read_op(path)
+        except (OSError, ValueError, IntegrityError, UnsupportedVersion):
+            continue
+        payload = op["payload"]
+        if payload["entity"].get("kind") != "node" or payload["mutation"]["kind"] not in ("node_patch", "node_create"):
+            continue
+        node_id = payload["entity"]["id"]
+        seq, actor = payload["lineage"]["seq"], payload["lineage"]["actor"]
+        if not isinstance(seq, int) or seq < since:
+            continue
+        if node_current_fields(conn, node_id) is not None:
+            continue
+        tomb = conn.execute(
+            "SELECT lineage_actor FROM tombstones WHERE kind = 'node' AND id = ?", (node_id,)
+        ).fetchone()
+        if tomb is not None and tomb[0] == actor:
+            continue
+        dropped.append({"entity": node_id, "lineage": [seq, actor],
+                        "deleted_by": None if tomb is None else tomb[0],
+                        "operation_id": str(op.get("operation_id", ""))})
+    return dropped
+
+
 def _snapshot_lineage(conn: sqlite3.Connection) -> int:
     """The highest lineage seq the loaded snapshot already holds, before replay."""
     best = 0
@@ -1461,7 +1507,8 @@ def evaluate(
     # reported (or, under --strict, escalated) exactly as before.
     conn = sqlite3.connect(str(db_path))
     conn.executescript(TOMBSTONES_DDL)
-    since: int | None = _snapshot_lineage(conn) if strict_since == "snapshot" else (
+    snapshot = _snapshot_lineage(conn)
+    since: int | None = snapshot if strict_since == "snapshot" else (
         strict_since if isinstance(strict_since, int) else None)
     conn.execute("BEGIN")
     seen: dict[str, str] = {}
@@ -1538,6 +1585,7 @@ def evaluate(
                 for r in in_scope:
                     r["strict_refused"] = True
         lost: list[dict[str, Any]] = [] if aborted else _lost_writes(conn, op_paths, results_by_path)
+        dropped: list[dict[str, Any]] = [] if aborted else _dropped_writes(conn, op_paths, results_by_path, snapshot)
         if aborted:
             conn.rollback()
         else:
@@ -1548,7 +1596,7 @@ def evaluate(
     finally:
         conn.close()
     results = [results_by_path[str(p)] for p in op_paths if str(p) in results_by_path]
-    return {"results": results, "aborted": aborted, "lost_writes": lost}
+    return {"results": results, "aborted": aborted, "lost_writes": lost, "dropped_writes": dropped}
 
 
 def _summary(results: list[dict[str, Any]]) -> dict[str, int]:

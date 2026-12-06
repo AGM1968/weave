@@ -110,6 +110,17 @@ lib "$R" 'gate_frozen_intact'; check "an index restored to the frozen tree is in
 lib "$R" 'WV_GATE_TREE=0000000000000000000000000000000000000000 gate_show index a' >/dev/null 2>&1
 check "an unreadable side is an error (2), not absent" "2" "$?"
 lib "$R" 'WV_GATE_TREE= gate_changed ""' >/dev/null 2>&1; check "no frozen tree: listing fails" "1" "$?"
+# wv-f59b35: a refused listing names its cause; a bare one left no trace.
+out=$(lib "$R" 'WV_GATE_TREE=0000000000000000000000000000000000000000 gate_changed ""' 2>&1 >/dev/null); rc=$?
+check "an unresolved index tree fails, naming that side" "1 yes" \
+    "$rc $([[ "$out" == *"frozen index tree does not resolve"* ]] && echo yes || echo "no: $out")"
+out=$(lib "$R" 'WV_GATE_BASE=0000000000000000000000000000000000000000 gate_changed ""' 2>&1 >/dev/null); rc=$?
+check "an unresolved base fails, naming that side" "1 yes" \
+    "$rc $([[ "$out" == *"base tree does not resolve"* ]] && echo yes || echo "no: $out")"
+out=$(lib "$R" 'git() { [ "$1" = diff-tree ] || command git "$@"; [ "$1" != diff-tree ] || { echo "fatal: canary" >&2; return 128; }; }; gate_changed ""' 2>&1 >/dev/null); rc=$?
+check "a failing diff-tree keeps git's status and message" "128 yes" \
+    "$rc $([[ "$out" == *"exited 128: fatal: canary"* ]] && echo yes || echo "no: $out")"
+check "...and a good listing says nothing on stderr" "" "$(lib "$R" 'gate_changed ""' 2>&1 >/dev/null)"
 
 echo "library: unborn, unmerged, moved HEAD"
 U="$T/unborn"; newrepo "$U"; echo first > "$U/f"; git -C "$U" add f

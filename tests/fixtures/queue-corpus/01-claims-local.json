@@ -1,0 +1,94 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "claims-local",
+  "shape": "active-local-claims",
+  "summary": "Claims by the observing session, by an earlier session of the same actor, and by another actor proven live on this host, beside an unclaimed node.",
+  "provenance": {
+    "observed": "2026-09-25",
+    "nodes": ["wv-eb8d26", "wv-a75d98"],
+    "note": "seed summary; wv-a75d98 is claimed by an earlier session of the same actor, which the CLI adopts only with wv work --continue. Corrected 2026-11-26 (wv-acfa1e): the earlier-session claim is the coarse actor id, the only form besides the legacy -s id that --continue adopts; another -h digest of the same actor needs --force"
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-26",
+    "basis": "judge panel 180935b26 (docs/findings/judge-queue-labels-s0-2026-11-26) and owner rulings on Q5, Q8; claim of wv-01004 corrected to the claim policy with the label unchanged (owner ruling 2026-11-26, wv-acfa1e)"
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "session": "agent-a-h0001",
+      "host": "host-a"
+    },
+    "live_local_actors": ["agent-b-h0003"]
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-01001",
+        "text": "task: refactor the parser",
+        "status": "active",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": ["criterion 1", "criterion 2"],
+          "claimed_by": "agent-a-h0001"
+        }
+      },
+      {
+        "id": "wv-01002",
+        "text": "task: add a retry limit",
+        "status": "active",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": ["criterion 1", "criterion 2"],
+          "claimed_by": "agent-b-h0003"
+        }
+      },
+      {
+        "id": "wv-01003",
+        "text": "task: document the flag",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": ["criterion 1", "criterion 2"]
+        }
+      },
+      {
+        "id": "wv-01004",
+        "text": "task: tune the cache size",
+        "status": "active",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": ["criterion 1", "criterion 2"],
+          "claimed_by": "agent-a"
+        }
+      }
+    ],
+    "edges": []
+  },
+  "expected": {
+    "wv-01001": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "reasons": ["claimed_by_self"]
+    },
+    "wv-01002": {
+      "disposition": "coordinate",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "reasons": ["claimed_by_other", "claimed_by_live_other"]
+    },
+    "wv-01003": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan"
+    },
+    "wv-01004": {
+      "disposition": "coordinate",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "reasons": ["claimed_by_own_earlier_session"]
+    }
+  }
+}

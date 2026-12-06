@@ -152,7 +152,7 @@ def _chunk_file(path: Path, chunk_size: int, overlap: int) -> Iterator[tuple[int
 def _try_encode(texts: list[str], model_name: str) -> list[bytes | None]:
     """Return BLOB bytes per text, or None list on failure."""
     try:
-        from model2vec import StaticModel  # noqa: PLC0415  # pylint: disable=import-outside-toplevel
+        from model2vec import StaticModel  # noqa: PLC0415  # pylint: disable=import-outside-toplevel,import-error
         model = StaticModel.from_pretrained(model_name)
         embeddings = model.encode(texts)  # shape (N, dim), float32
         return [struct.pack(f"{emb.size}f", *emb.flatten().tolist()) for emb in embeddings]

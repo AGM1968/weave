@@ -102,10 +102,7 @@ cmd_findings_list() {
 
     local stale_clause=""
     if [ -n "$stale_days" ]; then
-        stale_clause="AND (
-            json_extract(n.metadata, '\$.promoted_at') IS NOT NULL
-            AND CAST((julianday('now') - julianday(json_extract(n.metadata, '\$.promoted_at'))) AS INTEGER) >= $stale_days
-        )"
+        stale_clause="AND CAST((julianday('now') - julianday($(wv_finding_promoted_sql n))) AS INTEGER) >= $stale_days"
     fi
 
     local limit_clause=""
@@ -131,11 +128,7 @@ cmd_findings_list() {
                 JOIN nodes t ON e.source = t.id
                 WHERE e.target = n.id AND e.type = 'resolves' AND t.status != 'done'
             ) THEN 1 ELSE 0 END AS has_fix,
-            CASE
-                WHEN json_extract(n.metadata, '\$.promoted_at') IS NOT NULL
-                THEN CAST((julianday('now') - julianday(json_extract(n.metadata, '\$.promoted_at'))) AS INTEGER)
-                ELSE NULL
-            END AS age_days,
+            CAST((julianday('now') - julianday($(wv_finding_promoted_sql n))) AS INTEGER) AS age_days,
             n.text
         FROM nodes n
         WHERE $(wv_kind_sql n) = 'finding'
@@ -189,7 +182,7 @@ cmd_findings_list() {
         # Status only shown if not done
         local status_tag=""
         [ "$status" != "done" ] && status_tag=" [$status]"
-        # Age — only shown when promoted_at is set
+        # Age since promotion (promoted_at, else created_at)
         local age_tag=""
         if [ -n "$age_days" ] && [ "$age_days" != "NULL" ]; then
             if [ "$age_days" -ge 14 ]; then
@@ -316,7 +309,7 @@ cmd_validate_finding() {
         echo -e "${RED}Error: node ID required${NC}" >&2; return 1
     fi
 
-    db_ensure
+    wv_require_graph || return 1
     local resolved
     resolved=$(resolve_id "$id") || return 1
 

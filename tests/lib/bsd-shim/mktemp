@@ -1,18 +1,54 @@
 #!/usr/bin/env bash
 : "${WV_BSD_SHIM_REAL:=${0%/*}/../real}"  # env -i drops the export; this stand-in sits in bin/ beside real/ (wv-43082a)
-# BSD mktemp stand-in (wv-f8e26d): with no template, macOS mktemp still
-# creates a file when TMPDIR is not a usable directory, where GNU refuses
-# (Mac run 45298580101: 'wv config set' under TMPDIR=<file>/tmp succeeded).
-# The run did not record where the Mac wrote it; the stand-in uses /tmp.
-# A template argument, -t or -p behaves as GNU does here.
-for a in "$@"; do
-    case "$a" in
-        -t|-p|--tmpdir*) exec "$WV_BSD_SHIM_REAL/mktemp" "$@" ;;
-        -*) ;;
-        *) exec "$WV_BSD_SHIM_REAL/mktemp" "$@" ;;
+# macOS mktemp stand-in (wv-916f3c), after Apple's shell_cmds mktemp.c:
+# - no template, or -t prefix: the directory is confstr(_CS_DARWIN_USER_TEMP_DIR),
+#   the per-user /var/folders/.../T/, and TMPDIR is never read. A gate or suite
+#   that confines temp files by setting TMPDIR does not confine these (Mac run
+#   47335879410: rows from TMPDIR=<pool scratch> landed in /var/folders). The
+#   stand-in's per-user directory is the one macos-emulate started with. This
+#   also explains Mac run 45298580101 (wv-f8e26d): under TMPDIR=<file>/tmp the
+#   Mac still created the file, because it never read TMPDIR.
+# - -t prefix is literal: X's in it are not replaced; ten are appended.
+# - an explicit template: only its trailing X's are replaced.
+# - -p dir with no template and no -t: dir is used.
+: "${WV_BSD_SHIM_DARWIN_TEMP:=${0%/*}/../var/folders/wv/T/}"
+dflag=() qflag=() uflag=() prefix="" tflag=0 pdir="" args=()
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -t) tflag=1; prefix="$2"; shift 2 ;;
+        -t*) tflag=1; prefix="${1#-t}"; shift ;;
+        -p) pdir="$2"; shift 2 ;;
+        -p*) pdir="${1#-p}"; shift ;;
+        --) shift; args+=("$@"); break ;;
+        -*)
+            o="${1#-}"
+            while [ -n "$o" ]; do
+                case "${o:0:1}" in
+                    d) dflag=(-d) ;; q) qflag=(-q) ;; u) uflag=(-u) ;;
+                    t) tflag=1; prefix="${o:1}"; [ -n "$prefix" ] || { prefix="$2"; shift; }; o=""; continue ;;
+                    *) echo "mktemp: illegal option -- ${o:0:1}" >&2; exit 1 ;;
+                esac
+                o="${o:1}"
+            done
+            shift ;;
+        *) args+=("$1"); shift ;;
     esac
 done
-if [ -n "${TMPDIR:-}" ] && [ ! -d "$TMPDIR" ]; then
-    exec env -u TMPDIR "$WV_BSD_SHIM_REAL/mktemp" "$@"
+real=("$WV_BSD_SHIM_REAL/mktemp" "${dflag[@]}" "${qflag[@]}" "${uflag[@]}")
+if [ "${#args[@]}" -eq 0 ] && { [ "$tflag" = 1 ] || [ -z "$pdir" ]; }; then
+    [ "$tflag" = 1 ] || prefix=tmp
+    dir="$WV_BSD_SHIM_DARWIN_TEMP"
+    exec "${real[@]}" "${dir%/}/${prefix}.XXXXXXXXXX"
 fi
-exec "$WV_BSD_SHIM_REAL/mktemp" "$@"
+if [ "${#args[@]}" -eq 0 ]; then
+    exec "${real[@]}" "${pdir%/}/tmp.XXXXXXXXXX"
+fi
+for t in "${args[@]}"; do
+    [ -z "$pdir" ] || t="${pdir%/}/$t"
+    case "${t##*/}" in
+        *XXX) "${real[@]}" "$t" || exit ;;
+        *)  # BSD replaces trailing X's only; GNU would randomise a mid-name run.
+            echo "mktemp (macOS stand-in): '$t' has no trailing X's; macOS creates it literally" >&2
+            exit 1 ;;
+    esac
+done

@@ -75,8 +75,13 @@ run_full() {
 
 # Staged sources (added/modified). Re-derived here so the script stands alone.
 # --no-renames: a renamed-and-edited source is status R, which AM would drop.
-mapfile -t staged < <(git diff --cached --name-only --no-renames --diff-filter=AM 2>/dev/null \
-    | grep -E -- "$SRC_REGEX" || true)
+# -z: line mode quotes a path with a non-ASCII byte ("src/caf\303\251.py"), which
+# then fails SRC_REGEX, so its tests were skipped whenever another source was
+# staged with it (wv-b2293f). read -d '' also works in bash 3.2.
+staged=()
+while IFS= read -r -d '' f; do
+    [[ "$f" =~ $SRC_REGEX ]] && staged+=("$f")
+done < <(git diff --cached --name-only --no-renames --diff-filter=AM -z 2>/dev/null)
 [ "${#staged[@]}" -eq 0 ] && run_full
 
 # Map each staged source to its mirror test dir, climbing to the nearest existing

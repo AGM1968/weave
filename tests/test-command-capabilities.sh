@@ -13,7 +13,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TOOL="$ROOT/scripts/weave_registry.py"
 REGISTRY="$ROOT/contracts/command-capabilities.json"
 ARTIFACT="$ROOT/scripts/lib/wv-command-capabilities.sh"
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX"); trap 'rm -rf "$TMP"' EXIT
 pass=0; run=0
 check() { run=$((run+1)); if eval "$2"; then pass=$((pass+1)); echo "  ✓ $1"; else echo "  ✗ $1"; fi; }
 # Counts toward neither pass nor run: a host without an optional dev dependency

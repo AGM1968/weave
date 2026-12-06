@@ -1482,13 +1482,15 @@ const TOOLS: Tool[] = [
         },
         format: {
           type: "string",
-          enum: ["table", "json", "ids", "text"],
-          description: "Output format (default: json for MCP callers)",
+          enum: ["table", "json", "short"],
+          description: "Output format (default: json for MCP callers); short is ids only",
         },
         order: {
           type: "string",
-          enum: ["recent", "alpha", "priority"],
-          description: "Sort order (default: recent)",
+          // wv-f888c5: equal to wv query's accepted orders; test-mcp-parity.sh
+          // checks this enum against the CLI help.
+          enum: ["recent", "oldest", "relevance", "hygiene", "stale", "connections", "priority"],
+          description: "Sort order (default: recent); relevance needs a MATCH predicate; priority sorts unset as 2",
         },
         limit: {
           type: "number",

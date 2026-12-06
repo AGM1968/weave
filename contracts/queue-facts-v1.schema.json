@@ -1,0 +1,414 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "weave.queue-facts.v1",
+  "$comment": "Queue facts document (wv-a40b5a, queue S1b of the work-order proposal wv-c918c4). Facts and reason codes per open node, the S1c codes included (wv-202a30); no disposition, work class, leverage or order (S2). Emitted by wv_queue_facts_json (scripts/lib/wv-ready-facts.sh).",
+  "$defs": {
+    "node_id": {
+      "type": "string",
+      "pattern": "^wv-[a-f0-9]{4,6}$"
+    },
+    "reason": {
+      "type": "object",
+      "required": ["code", "confidence", "evidence", "source"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "active_deferral",
+            "all_children_done_parent_open",
+            "approval_required",
+            "claimed_by_live_other",
+            "claimed_by_other",
+            "claimed_by_other_liveness_unknown",
+            "claimed_by_own_earlier_session",
+            "claimed_by_self",
+            "competing_open_plans",
+            "container_has_open_children",
+            "directly_unblocks",
+            "environment_unavailable",
+            "environment_unknown",
+            "formal_blocker",
+            "high_risk_orphan",
+            "implementation_commits_exist",
+            "invalid_metadata_shape",
+            "kind_not_ready_work",
+            "missing_done_criteria",
+            "missing_semantic_edge",
+            "overlap_candidate",
+            "path_to_priority_root",
+            "reserved_slot",
+            "source_in_evidence_closure",
+            "superseded_open",
+            "suspicious_criteria_cardinality",
+            "text_says_blocked_without_edge",
+            "unmapped_test_cost"
+          ]
+        },
+        "confidence": {
+          "enum": ["high", "medium", "low"]
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence": {
+          "type": "object"
+        }
+      }
+    },
+    "test_cost": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["seconds", "state"],
+          "additionalProperties": false,
+          "properties": {
+            "state": {
+              "const": "measured"
+            },
+            "seconds": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["state"],
+          "additionalProperties": false,
+          "properties": {
+            "state": {
+              "const": "unknown"
+            }
+          }
+        }
+      ]
+    },
+    "node": {
+      "type": "object",
+      "required": ["created_at", "exclusions", "facts", "id", "kind", "ready", "reasons", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/node_id"
+        },
+        "kind": {
+          "type": ["string", "null"]
+        },
+        "status": {
+          "type": "string",
+          "minLength": 1
+        },
+        "created_at": {
+          "$comment": "nodes.created_at as stored (wv-56cb66): the age field of the queue order; null when the row has none.",
+          "type": ["string", "null"]
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "exclusions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(not_todo|not_ready_kind|blocking:(status|deferral|edge)|reserved|claimed_by_other)$"
+          }
+        },
+        "facts": {
+          "type": "object",
+          "required": [
+            "approval",
+            "blocking",
+            "children",
+            "claim",
+            "commit_trailers",
+            "criteria",
+            "declared",
+            "environment",
+            "evidence",
+            "impact",
+            "relations",
+            "test_cost"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "declared": {
+              "$comment": "The scheduling hints a node declares (wv-58e7e6, queue S3a): one key per hint under declared_hints in contracts/work-order-policy.json, the value as stored when it meets its shape there, else null. A hint that breaks its shape is null here and named under invalid_metadata_shape, which decides reconcile. Nothing is read from node text. wv queue --stream selects on work_stream (wv-d8e957) and orders nothing by it; the shapes themselves are the contract's, so this schema checks only the types.",
+              "type": "object",
+              "required": ["approval", "environment", "work_class", "work_stream"],
+              "additionalProperties": false,
+              "properties": {
+                "work_class": {
+                  "type": ["string", "null"],
+                  "minLength": 1
+                },
+                "work_stream": {
+                  "type": ["string", "null"],
+                  "minLength": 1
+                },
+                "approval": {
+                  "type": ["string", "null"],
+                  "minLength": 1
+                },
+                "environment": {
+                  "type": ["array", "null"],
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 }
+                }
+              }
+            },
+            "approval": {
+              "$comment": "A declared approval judged for this actor (S3b, wv-df53b7): the role, the actor ids the repository configuration names as its holders, and whether this actor is one. Null when no approval is declared or the declared value breaks its shape.",
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "required": ["actor_holds", "holders", "role"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "role": { "type": "string", "minLength": 1 },
+                    "holders": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+                    "actor_holds": { "type": "boolean" }
+                  }
+                }
+              ]
+            },
+            "environment": {
+              "$comment": "Declared environment requirements as the provider observed them (S3b, wv-df53b7): each requirement is in exactly one of available, absent and unknown, sorted and without repeats. With no environment observation every requirement is unknown, never met. Null when none is declared or the declared value breaks its shape.",
+              "oneOf": [
+                { "type": "null" },
+                {
+                  "type": "object",
+                  "required": ["absent", "available", "observed", "provider", "unknown"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "provider": { "type": ["string", "null"] },
+                    "observed": { "type": "boolean" },
+                    "available": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+                    "absent": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
+                    "unknown": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+                  }
+                }
+              ]
+            },
+            "blocking": {
+              "type": "object",
+              "required": ["open_blockers", "reason", "unblocks"],
+              "additionalProperties": false,
+              "properties": {
+                "reason": {
+                  "enum": [null, "status", "deferral", "edge"]
+                },
+                "open_blockers": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/node_id"
+                  }
+                },
+                "unblocks": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/node_id"
+                  }
+                }
+              }
+            },
+            "claim": {
+              "type": "object",
+              "required": ["holder", "liveness", "relation"],
+              "additionalProperties": false,
+              "properties": {
+                "holder": {
+                  "type": ["string", "null"]
+                },
+                "relation": {
+                  "enum": ["none", "self", "own_earlier_session", "other", "invalid"]
+                },
+                "liveness": {
+                  "enum": [null, "live", "unknown"]
+                }
+              }
+            },
+            "children": {
+              "type": "object",
+              "required": ["done", "open"],
+              "additionalProperties": false,
+              "properties": {
+                "open": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "done": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "relations": {
+              "type": "object",
+              "required": ["edges", "orphan", "supersedes"],
+              "additionalProperties": false,
+              "properties": {
+                "edges": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "orphan": {
+                  "type": "boolean"
+                },
+                "supersedes": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/node_id"
+                  }
+                }
+              }
+            },
+            "criteria": {
+              "type": "object",
+              "required": ["count"],
+              "additionalProperties": false,
+              "properties": {
+                "count": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "impact": {
+              "type": "object",
+              "required": ["effective_priority", "priority", "priority_roots", "risk_level"],
+              "additionalProperties": false,
+              "properties": {
+                "risk_level": {
+                  "type": ["string", "null"]
+                },
+                "priority": {
+                  "type": ["integer", "null"],
+                  "minimum": 0
+                },
+                "effective_priority": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "priority_roots": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/node_id"
+                  }
+                }
+              }
+            },
+            "test_cost": {
+              "$ref": "#/$defs/test_cost"
+            },
+            "evidence": {
+              "type": "object",
+              "required": ["closures", "files"],
+              "additionalProperties": false,
+              "properties": {
+                "closures": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "files": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "commit_trailers": {
+              "type": ["integer", "null"],
+              "minimum": 0
+            }
+          }
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reason"
+          }
+        }
+      }
+    }
+  },
+  "type": "object",
+  "required": ["actor", "nodes", "observed", "policy", "schema"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "weave.queue-facts.v1"
+    },
+    "actor": {
+      "type": "object",
+      "required": ["id", "legacy", "roles", "session"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": ["string", "null"]
+        },
+        "session": {
+          "type": ["string", "null"]
+        },
+        "legacy": {
+          "type": ["string", "null"]
+        },
+        "roles": {
+          "$comment": "The approval roles the repository configuration names this actor as holding (approvers in .weave/work-order.json, S3b wv-df53b7); empty when it names none.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "observed": {
+      "type": "object",
+      "required": ["commit_trailers", "environment", "evidence_closure", "liveness", "overlap", "test_cost"],
+      "additionalProperties": false,
+      "properties": {
+        "liveness": {
+          "type": "boolean"
+        },
+        "environment": {
+          "type": "boolean"
+        },
+        "test_cost": {
+          "type": "boolean"
+        },
+        "commit_trailers": {
+          "type": "boolean"
+        },
+        "evidence_closure": {
+          "type": "boolean"
+        },
+        "overlap": {
+          "type": "boolean"
+        }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "required": ["criteria_threshold", "priority_root_max"],
+      "additionalProperties": false,
+      "properties": {
+        "criteria_threshold": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "priority_root_max": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/node"
+      }
+    }
+  }
+}

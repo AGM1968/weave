@@ -465,6 +465,55 @@
       },
       "evidence_class": "mutation_attempt",
       "mutation_targets": [
+        "brain_db",
+        "git",
+        "repo_state"
+      ],
+      "operation": "hold"
+    },
+    {
+      "cache": {
+        "invalidate": false,
+        "serve": false
+      },
+      "evidence_class": "mutation_attempt",
+      "mutation_targets": [
+        "repo_state"
+      ],
+      "operation": "hold",
+      "suboperation": "pin"
+    },
+    {
+      "cache": {
+        "invalidate": true,
+        "serve": false
+      },
+      "evidence_class": "mutation_attempt",
+      "mutation_targets": [
+        "brain_db",
+        "git",
+        "repo_state"
+      ],
+      "operation": "hold",
+      "suboperation": "release"
+    },
+    {
+      "cache": {
+        "invalidate": false,
+        "serve": false
+      },
+      "evidence_class": "observation",
+      "mutation_targets": [],
+      "operation": "hold",
+      "suboperation": "status"
+    },
+    {
+      "cache": {
+        "invalidate": true,
+        "serve": false
+      },
+      "evidence_class": "mutation_attempt",
+      "mutation_targets": [
         "brain_db"
       ],
       "operation": "hook"
@@ -882,6 +931,15 @@
       "evidence_class": "observation",
       "mutation_targets": [],
       "operation": "query"
+    },
+    {
+      "cache": {
+        "invalidate": false,
+        "serve": false
+      },
+      "evidence_class": "observation",
+      "mutation_targets": [],
+      "operation": "queue"
     },
     {
       "cache": {

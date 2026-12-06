@@ -662,7 +662,7 @@ test_patterns_show_never_misses_engine_findings() {
     # published expressions must also match. They may match MORE (min_count,
     # exempt and match_scope only ever suppress), never less.
     local tmp
-    tmp=$(mktemp -d)
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     cat > "$tmp/sample.md" <<'SAMPLE'
 This is a testament to the seamless interplay of the pivotal work, and
 it delves into a groundbreaking tapestry — showcasing a cutting-edge
@@ -703,7 +703,7 @@ test_patterns_show_never_misses_engine_findings
 # ---------------------------------------------------------------------------
 test_structural_zero_is_named() {
     local tmp
-    tmp=$(mktemp -d)
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     printf 'def f(a):\n    """A docstring, not a rendering fault."""\n    return a\n' > "$tmp/probe.py"
     printf 'Prose, not a rendering fault, in a document.\n' > "$tmp/probe.md"
 
@@ -876,6 +876,55 @@ test_every_quality_help_prints_usage_and_does_no_work() {
     done
 }
 test_every_quality_help_prints_usage_and_does_no_work
+
+# ---------------------------------------------------------------------------
+# Test: unquoted-variable reports only expansions that can split
+#
+# The rule once matched every simple_expansion outside a string, so rc=$?,
+# pid=$!, heredoc bodies and $(( $1 )) made 64 false hits on five suites
+# (wv-27000d). The negative controls must stay silent; the positive controls,
+# a real word-splitting argument in each position, must still match.
+# ---------------------------------------------------------------------------
+test_unquoted_variable_precision() {
+    local sg_bin
+    sg_bin=$(command -v ast-grep || command -v sg || true)
+    if [ -z "$sg_bin" ]; then
+        echo "  SKIP: ast-grep not installed"
+        return 0
+    fi
+    local tmp
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
+    # Line numbers matter: lines 1-8 are negative controls, 9-15 positive.
+    cat > "$tmp/probe.sh" <<'PROBE'
+rc=$?
+pid=$!
+local v=$2
+n=$((x + $1))
+echo $? $! $$ $# $-
+cat <<EOS
+body $var
+EOS
+rm $f
+cp $a $b
+set -- $@
+x=( $y )
+y=$(cmd $q)
+cat <<EOS
+$(ls $d)
+EOS
+PROBE
+    local got
+    got=$("$sg_bin" scan -r "$PROJECT_ROOT/scripts/weave_quality/default_patterns/unquoted-variable.yaml" \
+        "$tmp/probe.sh" --json=compact 2>/dev/null \
+        | python3 -c "
+import json,sys
+print(' '.join(m['text'] for m in sorted(json.load(sys.stdin), key=lambda m:(m['range']['start']['line'],m['range']['start']['column']))))
+" 2>/dev/null || echo SCAN-FAILED)
+    assert_equals '$f $a $b $@ $y $q $d' "$got" \
+        "unquoted-variable matches splitting arguments only, not assignments, arithmetic, heredoc text or special parameters"
+    rm -rf "$tmp"
+}
+test_unquoted_variable_precision
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Results

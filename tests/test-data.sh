@@ -977,7 +977,7 @@ echo ""
 # runs, neither auto_checkpoint nor cmd_sync's final commit path should
 # absorb that file under a generic "auto-checkpoint" / "sync state" message.
 echo "Testing auto_checkpoint hijack guard..."
-CP_DIR=$(mktemp -d)
+CP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 (
     cd "$CP_DIR"
     git init -q
@@ -1062,7 +1062,7 @@ echo ""
 # the checkpoint pull ran `git pull --autostash` over whatever the other
 # session had unstaged.
 echo "Testing WV_AUTO_CHECKPOINT=0 and the autostash guard..."
-AC_DIR=$(mktemp -d)
+AC_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 (
     cd "$AC_DIR"
     git init -q -b main
@@ -1251,7 +1251,7 @@ echo ""
 # while the graph is still committed; a staged one is caller work and stops
 # the commit, exactly like a staged file outside .weave/.
 echo "Testing checkpoint commits leave .weave/ config alone..."
-GS_DIR=$(mktemp -d)
+GS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 (
     cd "$GS_DIR"
     git init -q
@@ -1334,7 +1334,7 @@ echo ""
 # delta, the peer converges anyway; if it did not (the pre-fix bug), the
 # mutation is invisible to it.
 echo "Testing explicit wv sync emits a delta for an established peer..."
-SY_DIR=$(mktemp -d)
+SY_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 (
     cd "$SY_DIR"
     git init -q
@@ -1421,7 +1421,7 @@ echo ""
 # sequencing a write strictly AFTER the snapshot is taken is sufficient: if
 # the snapshot is truly decoupled, that later write must be invisible to it.
 echo "Testing _wv_snapshot_db decouples the export bundle from later writes..."
-SNAP_DIR=$(mktemp -d)
+SNAP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 (
     cd "$SNAP_DIR"
     git init -q
@@ -1508,7 +1508,7 @@ echo ""
 # verdict 2, findings 1 and 4)
 # ═══════════════════════════════════════════════════════════════════════════
 echo "Testing _wv_emit_deltas aborts on compaction/lineage-stamp failure..."
-FAIL_DIR=$(mktemp -d)
+FAIL_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 (
     cd "$FAIL_DIR"
     git init -q
@@ -1821,7 +1821,7 @@ SQL
     printf 'OLD_NODES' > "$_bundle_dir/nodes.jsonl"
     printf 'OLD_EDGES' > "$_bundle_dir/edges.jsonl"
     printf 'OLD_SQL' > "$_bundle_dir/state.sql"
-    _tmp_n=$(mktemp); _tmp_e=$(mktemp); _tmp_s=$(mktemp)
+    _tmp_n=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX"); _tmp_e=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX"); _tmp_s=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     printf 'NEW_NODES' > "$_tmp_n"
     printf 'NEW_EDGES' > "$_tmp_e"
     printf 'NEW_SQL' > "$_tmp_s"
@@ -1851,7 +1851,7 @@ SQL
     # behind, since the group as a whole did not succeed.
     _bundle_dir2="$FAIL_DIR/bundle-test-fresh"
     mkdir -p "$_bundle_dir2"
-    _tmp_n2=$(mktemp); _tmp_e2=$(mktemp); _tmp_s2=$(mktemp)
+    _tmp_n2=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX"); _tmp_e2=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX"); _tmp_s2=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     printf 'NEW_NODES' > "$_tmp_n2"
     printf 'NEW_EDGES' > "$_tmp_e2"
     printf 'NEW_SQL' > "$_tmp_s2"
@@ -1920,7 +1920,7 @@ echo ""
 # A checkpoint/sync commit landing on top of already-unpushed non-.weave/
 # work must omit the marker so that work isn't silently skip-ci'd too.
 echo "Testing checkpoint [skip ci] scoping..."
-SKIPCI_DIR=$(mktemp -d)
+SKIPCI_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 (
     cd "$SKIPCI_DIR"
     git init -q -b main
@@ -1990,7 +1990,7 @@ echo ""
 # the three failure modes the re-audit reproduced.
 echo "Testing wv_checkpoint_ci_marker fail-safe direction..."
 source "$REPO_ROOT/scripts/lib/wv-checkpoint-ci.sh"
-CIFS_DIR=$(mktemp -d)
+CIFS_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 (
     cd "$CIFS_DIR"
     git init -q -b main
@@ -2403,7 +2403,7 @@ assert_contains "$(cat "$WEAVE_DIR/trails.md")" "café" "the UTF-8 note is prese
 #                   manifest against the rows actually present.
 # The body case replaces the row emission with a FAILING command rather than a
 # redirect: `echo ... >&2` still exits 0 and proves nothing about failure.
-tr_lib=$(mktemp -d)
+tr_lib=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 cp -r "$REPO_ROOT/scripts/lib" "$REPO_ROOT/scripts/cmd" "$tr_lib/" 2>/dev/null || true
 if [ -f "$tr_lib/cmd/wv-cmd-data.sh" ]; then
     cp -r "$tr_lib/cmd" "$tr_lib/cmd-body" 2>/dev/null || true
@@ -2430,7 +2430,7 @@ if [ -f "$tr_lib/cmd/wv-cmd-data.sh" ]; then
     assert_equals "true" "$(cmp -s "$TEST_DIR/tr-gen-before.md" "$WEAVE_DIR/trails.md" && echo true || echo false)" "a lost section heading leaves trails.md byte-identical"
 
     set +e
-    tr_body_lib=$(mktemp -d)
+    tr_body_lib=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     cp -r "$tr_lib/lib" "$tr_body_lib/" 2>/dev/null
     cp -r "$tr_lib/cmd-body" "$tr_body_lib/cmd" 2>/dev/null
     tr_body_out=$(WV_LIB_DIR="$tr_body_lib" $WV trails save --message="M-BODY-FAIL" </dev/null 2>&1)
@@ -2517,7 +2517,7 @@ echo ""
 # reverts it. auto_sync is disabled under the suite's custom WV_DB, so run in an isolated
 # hot-zone-only sandbox where real deltas are emitted.
 echo "-- durability: claim identity through fresh hot-zone load (wv-69dd9a)"
-_rp=$(mktemp -d)
+_rp=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 (
     cd "$_rp" && git init -q
     _Ei=(env -u WV_DB -u WV_DB_CUSTOM "WV_PROJECT_DIR=$_rp" "WV_HOT_ZONE=$_rp/hz" "WEAVE_DIR=$_rp/.weave"
@@ -2550,8 +2550,8 @@ rm -rf "$_rp"
 # replay has a catalog-level trust/causality rule; it must use cmd_load rather
 # than applying SQL directly so the evidence covers the real loader path.
 echo "-- durability: historical unconditional delta through fresh Git clone (wv-188ddc)"
-_hist_src=$(mktemp -d)
-_hist_clone=$(mktemp -d)
+_hist_src=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
+_hist_clone=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 rm -rf "$_hist_clone"
 (
     cd "$_hist_src" && git init -q
@@ -2595,8 +2595,8 @@ rm -rf "$_hist_src" "$_hist_clone"
 # cannot revert the causally newer checkpoint.  (Pre-S4 this delta was a legacy
 # no-lineage upsert whose updated_at >= guard let the skew win — the XFAIL.)
 echo "-- durability: clock-skewed delta through fresh Git clone (wv-188ddc / wv-4448a2)"
-_skew_src=$(mktemp -d)
-_skew_clone=$(mktemp -d)
+_skew_src=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
+_skew_clone=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 rm -rf "$_skew_clone"
 (
     cd "$_skew_src" && git init -q
@@ -2647,8 +2647,8 @@ rm -rf "$_skew_src" "$_skew_clone"
 # consumer catalog already committed one, cmd_load must skip it silently, not
 # warn "Skipped corrupt delta" on every load forever.
 echo "-- durability: no-op changeset carrying the lineage header is benign (wv-253abd)"
-_noop_src=$(mktemp -d)
-_noop_clone=$(mktemp -d)
+_noop_src=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
+_noop_clone=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 rm -rf "$_noop_clone"
 (
     cd "$_noop_src" && git init -q
@@ -2695,7 +2695,7 @@ rm -rf "$_noop_src" "$_noop_clone"
 # the delta catalog cannot write, and the loader fails OPEN on a marker that
 # does not parse to a positive integer.
 echo "-- durability: causal cutover fail-closes the pre-lineage v1 catalog (wv-2448dd)"
-_cut=$(mktemp -d)
+_cut=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 (
     cd "$_cut" && git init -q
     _CE=(env -u WV_DB -u WV_DB_CUSTOM "WV_PROJECT_DIR=$_cut" "WV_HOT_ZONE=$_cut/hz" "WEAVE_DIR=$_cut/.weave"
@@ -2762,7 +2762,7 @@ if [ -f "$REPO_ROOT/.weave/causal-cutover" ] && \
         SELECT source||char(31)||target||char(31)||type||char(31)||weight||char(31)||coalesce(context,'')||char(31)||created_at FROM edges ORDER BY source,target,type;
     " 2>/dev/null | sha256sum | cut -d' ' -f1; }
     # (a) clone + full load: marker active, pre-cutover catalog skipped.
-    _cln=$(mktemp -d); rm -rf "$_cln"
+    _cln=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX"); rm -rf "$_cln"
     # A failed clone used to be discarded: the load then reported an empty
     # graph and the parity check compared two empty graphs and passed. Under
     # the push gate's heavy pool the clone came back empty with its error
@@ -2900,7 +2900,7 @@ echo "Testing: a failed post-GitHub projection is not certified as a sync"
 # certifying GitHub mutations that reached no file on disk. needs_sync then
 # read clean forever. Driven through WV_TEST_SYNC_STUB because the real
 # GitHub step fails offline and returns before this code is reached.
-_syncdir=$(mktemp -d)
+_syncdir=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 (cd "$_syncdir" && git init -q 2>/dev/null && git config user.email t@t.invalid && git config user.name t && git config commit.gpgsign false)
 _SY=(env -u WV_DB -u WV_DB_CUSTOM "WV_PROJECT_DIR=$_syncdir" "WV_HOT_ZONE=$_syncdir/hz" "WEAVE_DIR=$_syncdir/.weave" WV_REQUIRE_LEARNING=0)
 "${_SY[@]}" "$WV" init >/dev/null 2>&1
@@ -2972,7 +2972,7 @@ assert_equals "lineage_actor lineage_seq " "$_lin_ecols" "fresh database carries
 # fresh db_init gives (actor, seq)). Compare declared column order, not a sorted
 # set, and load the real committed .weave/state.sql through the real cmd_load.
 _lin_fresh_ord() { sqlite3 "$1" "SELECT sql FROM sqlite_master WHERE type='table' AND name='$2';" 2>/dev/null | grep -oE 'lineage_(actor|seq)' | awk '!seen[$0]++' | tr '\n' ' '; }
-_lin_snap_dir=$(mktemp -d)
+_lin_snap_dir=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 (
     cd "$_lin_snap_dir" && git init -q
     _LS=(env -u WV_DB -u WV_DB_CUSTOM "WV_PROJECT_DIR=$_lin_snap_dir" "WV_HOT_ZONE=$_lin_snap_dir/hz" "WEAVE_DIR=$_lin_snap_dir/.weave"
@@ -3015,7 +3015,7 @@ _lin_default=$(sqlite3 "$WV_DB" "SELECT lineage_actor || '|' || lineage_seq FROM
 assert_equals "|0" "$_lin_default" "a row written without lineage takes the deterministic ('',0) backfill"
 
 # The columns must survive the snapshot, or they cannot travel between agents.
-_lin_dump=$(mktemp)
+_lin_dump=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 # Paths travel as arguments, not spliced into the script text, and are read
 # before sourcing (a sourced library may reset the positional parameters).
 _lin_db="$WV_DB"
@@ -3061,7 +3061,7 @@ assert_equals "4" "$_lin_bare_cols" "the migration adds all four columns to a pr
 # A snapshot written by a release that predates the columns must still load. The
 # loader replaces the database with the one state.sql describes and only then
 # runs the migrations, so this exercises the real ordering rather than a mock.
-_lin_old=$(mktemp -d)
+_lin_old=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 (
     cd "$_lin_old" && git init -q
     _LO=(env -u WV_DB -u WV_DB_CUSTOM "WV_PROJECT_DIR=$_lin_old" "WV_HOT_ZONE=$_lin_old/hz" "WEAVE_DIR=$_lin_old/.weave"
@@ -3160,7 +3160,7 @@ _lin_migrate() {
 }
 _LIN_A="lineage_actor TEXT NOT NULL DEFAULT ''"
 _LIN_S="lineage_seq INTEGER NOT NULL DEFAULT 0"
-_lin_tmp=$(mktemp -d)
+_lin_tmp=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 
 # The consumer's exact shape: nodes complete, edges untouched. One duplicate
 # column on nodes must not suppress either edges repair.
@@ -3200,7 +3200,7 @@ assert_equals "0|canonical|canonical" "$(_lin_migrate "$_lin_tmp/mixed.db")" \
 # forces -bail reproduces the Debian 12 behaviour on any host. Under it the old
 # migration could never reach its edges statements; this one issues no failing
 # statement at all, because it only ALTERs a column PRAGMA says is missing.
-_lin_shim=$(mktemp -d)
+_lin_shim=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 printf '#!/bin/bash\nexec %s -bail "$@"\n' "$(command -v sqlite3)" > "$_lin_shim/sqlite3"
 chmod +x "$_lin_shim/sqlite3"
 _lin_fixture "$_lin_tmp/bail.db" "$_LIN_A;$_LIN_S" ""
@@ -3305,7 +3305,7 @@ rm -rf "$_lin_tmp"
 # cmd_load refuses a snapshot missing a graph table, and leaves the live database
 # alone. It used to warn and replace anyway: the installed database then loaded
 # clean, passed doctor, and failed every sync for the life of that hot zone.
-_lin_load=$(mktemp -d)
+_lin_load=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 (
     cd "$_lin_load" && git init -q && git commit -q --allow-empty -m init
     _LL=(env -u WV_DB -u WV_DB_CUSTOM "WV_PROJECT_DIR=$_lin_load" "WV_HOT_ZONE=$_lin_load/hz"
@@ -3332,7 +3332,7 @@ rm -rf "$_lin_load"
 # End to end, against the consumer's already-hydrated partial hot zone. Prove
 # the missing edges lineage makes a lineage read impossible, then enter through
 # an ordinary graph command and require db_ensure to repair it before sync.
-_lin_out=$(mktemp -d)
+_lin_out=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 (
     cd "$_lin_out" && git init -q && git commit -q --allow-empty -m init
     _LO=(env -u WV_DB -u WV_DB_CUSTOM "WV_PROJECT_DIR=$_lin_out" "WV_HOT_ZONE=$_lin_out/hz" "WEAVE_DIR=$_lin_out/.weave"

@@ -13,7 +13,7 @@ export WV_CALL_SOURCE=test
 set -e
 export WV_TEST_SUITE=1  # the user's config.env cannot log this suite's wv calls (wv-6b0f57)
 
-# Sandbox shells omit user tool dirs (poetry lives in ~/.local/bin); same
+# Sandbox shells omit user tool dirs (sqlite3 or wv may live in ~/.local/bin); same
 # fallback as scripts/wv and the Makefile, needed for direct execution.
 export PATH="$PATH:$HOME/.local/bin:$HOME/.cargo/bin"
 
@@ -170,7 +170,7 @@ echo "  SQL-vs-schema contract (referenced tables must exist)"
 echo "═══════════════════════════════════════════════════════════════════════════"
 echo ""
 
-TEST_DIR=$(mktemp -d)
+TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'cd /tmp && rm -rf "$TEST_DIR"' EXIT
 export WV_HOT_ZONE="$TEST_DIR/hz"
 export WV_DB="$WV_HOT_ZONE/brain.db"
@@ -184,7 +184,11 @@ else
     fail "fresh brain.db created from canonical db_init" "wv status did not initialize $WV_DB"
 fi
 
-(cd "$REPO_ROOT" && PYTHONPATH="$REPO_ROOT/scripts" poetry run python -c "
+# weave_quality.db imports only the standard library, so plain python3 builds
+# it. Under poetry the frozen gate installed the project's whole dependency set
+# into a fresh venv on every run, ~18 s of a ~21 s suite (wv-be9073).
+(cd "$REPO_ROOT" && python3 -I -c "
+import sys; sys.path.insert(0, '$REPO_ROOT/scripts')
 from weave_quality.db import init_db
 conn = init_db('$WV_HOT_ZONE')
 conn.close()

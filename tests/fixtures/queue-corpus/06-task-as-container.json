@@ -1,0 +1,97 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "task-as-container",
+  "shape": "container-with-open-children",
+  "summary": "A node of kind task that owns open children, so it is a container whatever its kind says.",
+  "provenance": {
+    "observed": "2026-09-25",
+    "nodes": [
+      "wv-f0c908"
+    ],
+    "note": "a task acting as a container"
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-26",
+    "basis": "judge panel 180935b26 (docs/findings/judge-queue-labels-s0-2026-11-26) and owner rulings on Q5, Q8"
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-06001",
+        "text": "task: bounded workflow study",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-06002",
+        "text": "task: study step one",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-06003",
+        "text": "task: study step two",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      }
+    ],
+    "edges": [
+      {
+        "source": "wv-06002",
+        "target": "wv-06001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-06003",
+        "target": "wv-06001",
+        "type": "implements"
+      }
+    ]
+  },
+  "expected": {
+    "wv-06001": {
+      "disposition": "container",
+      "work_class": "unknown",
+      "leverage": "container",
+      "reasons": [
+        "container_has_open_children"
+      ]
+    },
+    "wv-06002": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "leaf"
+    },
+    "wv-06003": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "leaf"
+    }
+  }
+}

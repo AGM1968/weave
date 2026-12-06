@@ -82,5 +82,40 @@ out=$(w update "$id" --text='persisted text' --metadata='{"hold":false}' 2>&1); 
 [ "$rc" = 0 ] && [ "$(col text)" = "persisted text" ] && [ "$(col "json_extract(metadata,'$.hold')")" = 0 ] &&
     ok "an ordinary update persists after the failure is removed" || bad "an ordinary update persists after the failure is removed" "rc=$rc $out"
 
+# --remove-key wrote and returned mid-parse, so every other flag was dropped
+# with exit 0 (wv-bc5b55): it now joins the one validated UPDATE.
+echo "=== --remove-key composes with every other write flag ==="
+mk() { w update "$id" --metadata="$1" >/dev/null 2>&1; }
+mk '{"claimed_by":"x"}'; w update "$id" --status=active >/dev/null 2>&1
+out=$(w update "$id" --status=todo --remove-key=claimed_by 2>&1); rc=$?
+[ "$rc" = 0 ] && [ "$(col status)" = "todo" ] && [ -z "$(col "json_extract(metadata,'\$.claimed_by')")" ] &&
+    ok "--status before --remove-key both apply" || bad "--status before --remove-key both apply" "rc=$rc status=$(col status) $out"
+mk '{"r1":1,"r2":2}'
+out=$(w update "$id" --remove-key=r1 --remove-key r2 --status=blocked --text='composed text' 2>&1); rc=$?
+[ "$rc" = 0 ] && [ "$(col status)" = "blocked" ] && [ "$(col text)" = "composed text" ] &&
+    [ -z "$(col "json_extract(metadata,'\$.r1')")$(col "json_extract(metadata,'\$.r2')")" ] &&
+    ok "two removals, then --status and --text, all apply" || bad "two removals, then --status and --text, all apply" "rc=$rc $out"
+mk '{"r3":3}'
+out=$(w update "$id" --remove-key=r3 --metadata='{"added":1}' 2>&1); rc=$?
+[ "$rc" = 0 ] && [ -z "$(col "json_extract(metadata,'\$.r3')")" ] && [ "$(col "json_extract(metadata,'\$.added')")" = 1 ] &&
+    ok "a removal and a --metadata patch both apply" || bad "a removal and a --metadata patch both apply" "rc=$rc $out"
+mk '{"r4":4}'
+before=$(col "text||'|'||status||'|'||metadata")
+out=$(w update "$id" --remove-key=r4 --bogus-after 2>&1); rc=$?
+[ "$rc" != 0 ] && [ "$(col "text||'|'||status||'|'||metadata")" = "$before" ] && [[ "$out" == *"--bogus-after"* ]] &&
+    ok "an unknown option after --remove-key fails and writes nothing" || bad "an unknown option after --remove-key fails and writes nothing" "rc=$rc $out"
+out=$(w update "$id" --remove-key=r4 --metadata='{"r4":5}' 2>&1); rc=$?
+[ "$rc" != 0 ] && [ "$(col "text||'|'||status||'|'||metadata")" = "$before" ] && [[ "$out" == *"'r4'"* ]] &&
+    ok "a key both patched and removed is refused by name" || bad "a key both patched and removed is refused by name" "rc=$rc $out"
+out=$(w update "$id" --remove-key=r4 --status=not-a-status 2>&1); rc=$?
+[ "$rc" != 0 ] && [ "$(col "json_extract(metadata,'\$.r4')")" = 4 ] &&
+    ok "a removal is not written when another flag is invalid" || bad "a removal is not written when another flag is invalid" "rc=$rc $out"
+out=$(printf '%s' "[{\"id\":\"$id\",\"remove-keys\":[\"r4\"],\"status\":\"not-a-status\"}]" | w bulk-update 2>&1); rc=$?
+[ "$rc" != 0 ] && [ "$(col "json_extract(metadata,'\$.r4')")" = 4 ] &&
+    ok "bulk-update: a removal is not written when the item's other fields fail" || bad "bulk-update: a removal is not written when the item's other fields fail" "rc=$rc $out"
+out=$(printf '%s' "[{\"id\":\"$id\",\"remove-keys\":[\"r4\"],\"status\":\"todo\"}]" | w bulk-update 2>&1); rc=$?
+[ "$rc" = 0 ] && [ -z "$(col "json_extract(metadata,'\$.r4')")" ] && [ "$(col status)" = "todo" ] &&
+    ok "bulk-update: remove-keys and status apply together" || bad "bulk-update: remove-keys and status apply together" "rc=$rc $out"
+
 echo "Results: $pass/$run passed"
 [ "$pass" -eq "$run" ]

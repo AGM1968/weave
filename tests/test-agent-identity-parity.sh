@@ -306,7 +306,7 @@ echo ""
 echo "Test: hyphenated, dotted, mixed-case hostname (wv-d71756, macOS runner shape)"
 echo "=============================================================================="
 
-HOST_SHIM=$(mktemp -d)
+HOST_SHIM=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 printf '#!/bin/sh\necho Mac-Mini-6A841F8F983F.local\n' > "$HOST_SHIM/hostname"
 chmod +x "$HOST_SHIM/hostname"
 for envstr in "CLAUDECODE=1" "CLAUDECODE=1 CLAUDE_CODE_SESSION_ID=e2bbbaf2-606c-462b-8c2e-2d4305df0616"; do

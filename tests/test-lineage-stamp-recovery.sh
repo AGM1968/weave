@@ -61,7 +61,10 @@ if [ ! -f "$WV_DB" ]; then
 fi
 ok "isolated graph created"
 
-cp "$WV_DB" "$TEST_DIR/pristine.db"
+# Snapshot and restore go through SQLite (wv-ce0920): the graph is in WAL mode,
+# and a file copied under a case's leftover -wal/-shm is not the pristine
+# graph. On a Mac the next case's delta install then failed (wv-f0666b).
+sqlite3 "$WV_DB" ".backup '$TEST_DIR/pristine.db'" || { bad "pristine snapshot taken"; echo ""; echo "  $pass/$run passed"; exit 1; }
 
 # stamp_case <setup-sql-or-empty> — run wv_lineage_stamp once against the
 # fixture and print "<rc>|<stderr>". The setup runs inside the same shell so a
@@ -70,7 +73,23 @@ cp "$WV_DB" "$TEST_DIR/pristine.db"
 # repair silently satisfies the next one's precondition.
 stamp_case() {
     local setup="$1"
-    cp "$TEST_DIR/pristine.db" "$WV_DB"
+    local rerr
+    rerr=$(sqlite3 "$WV_DB" ".restore '$TEST_DIR/pristine.db'" 2>&1) || {
+        # A failed restore names its environment, so a host that refuses it
+        # (the Mac after the readonly case, wv-f0666b) can be classed from one
+        # run: the hot zone's files and modes, the journal mode, and whether a
+        # plain write succeeds. The full text also goes to stderr, because the
+        # checks print a case's message only in part.
+        local diag
+        diag=$(printf '%s; files: %s; journal_mode: %s; test write: %s' \
+            "$rerr" \
+            "$(find "$(dirname "$WV_DB")" -maxdepth 1 -ls 2>&1 | tr '\n' ' ')" \
+            "$(sqlite3 "$WV_DB" 'PRAGMA journal_mode;' 2>&1 | tr '\n' ' ')" \
+            "$(sqlite3 "$WV_DB" 'CREATE TABLE IF NOT EXISTS _probe(x); DROP TABLE _probe;' 2>&1 && echo ok)" | tr '\n' ' ')
+        printf '      RESTORE-FAILED: %s\n' "$diag" >&2
+        printf 'RESTORE-FAILED|%s' "$diag"
+        return
+    }
     (cd "$TEST_DIR" && bash -c "
 source '$ROOT/scripts/lib/wv-config.sh' 2>/dev/null
 source '$ROOT/scripts/lib/wv-db-lineage.sh' 2>/dev/null
@@ -80,7 +99,8 @@ source '$ROOT/scripts/lib/wv-delta.sh' 2>/dev/null
 # The stamp's subqueries read _warp_changes. Without it every case fails with
 # 'no such table' before reaching the schema it is meant to be classifying,
 # which silently turns the repairable case into an unrepairable verdict.
-wv_delta_init \"\$WV_DB\" >/dev/null 2>&1
+# A failed install is the case's result, with its reason, not a silent start.
+ierr=\$(wv_delta_init \"\$WV_DB\" 2>&1 >/dev/null) || { printf 'INIT-FAILED|%s' \"\$ierr\" | tr '\n' ' '; exit 0; }
 ${setup}
 err=\$(wv_lineage_stamp \"\$WV_DB\" 'test-actor' 99 2>&1 >/dev/null); rc=\$?
 printf '%s|%s' \"\$rc\" \"\$(printf '%s' \"\$err\" | tr '\n' ' ')\"
@@ -91,8 +111,17 @@ printf '%s|%s' \"\$rc\" \"\$(printf '%s' \"\$err\" | tr '\n' ' ')\"
 
 # The chmod runs inside the case, after stamp_case has restored the pristine
 # database: denying writes to the directory first would block that copy.
-res=$(stamp_case "chmod 500 \"\$WV_HOT_ZONE\"; chmod 400 \"\$WV_DB\"")
-chmod 700 "$TEST_DIR/hot"; chmod 600 "$WV_DB"
+# This case has a hot zone of its own. On a Mac (persistent WAL) the first
+# writer to a database that was opened under denied permissions is refused
+# once, even with every file writable again: run 47430045442 showed the next
+# case's restore fail while the modes were 700/600 and a plain write right
+# after it succeeded (wv-f0666b). No later case may inherit that state.
+res=$(
+    export WV_HOT_ZONE="$TEST_DIR/ro-hot" WV_DB="$TEST_DIR/ro-hot/brain.db"
+    mkdir -p "$WV_HOT_ZONE"
+    stamp_case "chmod 500 \"\$WV_HOT_ZONE\"; chmod 400 \"\$WV_DB\""
+)
+chmod 700 "$TEST_DIR/ro-hot"; chmod 600 "$TEST_DIR/ro-hot/brain.db" 2>/dev/null || true
 
 if [ "$res" = "ISOLATION-LOST" ]; then
     bad "fixture database is the one under test" "wv-config rejected the hot-zone override"

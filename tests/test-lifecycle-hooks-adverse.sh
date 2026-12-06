@@ -37,7 +37,7 @@ source "$ROOT/scripts/lib/wv-resolve-runtime.sh"
 source "$ROOT/tests/lib/bounded.sh"  # timeout(1) is GNU-only; macOS has none (wv-412db3)
 WV="$ROOT/scripts/wv"
 HOOKS="$ROOT/.claude/hooks"
-TEST_DIR=$(mktemp -d)
+TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'cd /tmp; rm -rf "$TEST_DIR"' EXIT
 
 # Budgets registered by install.sh (Claude Code global settings; the generated

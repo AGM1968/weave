@@ -30,15 +30,34 @@ Usage:
   wv-load-ack.py checkpoint WEAVE_DIR         print the checkpoint of the tree now
   wv-load-ack.py emitted DB PATH...           record delta files this database
                                               published since its load
-  wv-load-ack.py unloaded DB WEAVE_DIR        print published delta files the
-                                              database neither loaded nor
-                                              published; exit 1 if any
+  wv-load-ack.py fresh DB WEAVE_DIR           acknowledge an empty catalog for a
+                                              database created with none to load
+  wv-load-ack.py regressions COMMITTED NEW    print committed nodes NEW drops
+                                              without a tombstone, and committed
+                                              closes it reverts without a newer
+                                              row; exit 1 if any, 2 if unreadable
+  wv-load-ack.py unloaded DB WEAVE_DIR        judge whether state.sql may be
+                                              written from DB; the exit status
+                                              is the verdict (below)
 
 A delta file on disk that the last complete load did not absorb and this
 database did not publish came from elsewhere: a pull, or another session's
 sync. The database lacks those changes, so state.sql must not be written from
-it until a load (wv-287e89). With no complete acknowledgement there is no
-evidence either way, and unloaded reports nothing.
+it until a load (wv-287e89).
+
+The acknowledgement is the database's base revision. A database with none has
+an unknown base, and an unknown base is never clean (wv-e4f7dc, owner ruling
+2026-11-25): zones loaded before acknowledgements existed exported over newer
+committed graphs because this check used to pass them. unloaded exits:
+  0  allow            every delta file on disk was absorbed or published here
+  1  unloaded_deltas  prints the delta files from elsewhere, one per line
+  4  no_base_revision no load was ever acknowledged, and .weave/ holds a
+                      state.sql or delta files this database did not publish
+  5  load_failed      the last load attempt failed or never finished; prints
+                      its state and reasons
+  6  check_failed     the database or the catalog could not be read; prints why
+A database created over an empty .weave/ is acknowledged by fresh, so a new
+graph's own syncs are not fenced.
 """
 from __future__ import annotations
 
@@ -47,6 +66,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 SCHEMA = """
@@ -303,59 +323,177 @@ def cmd_emitted(db: str, paths: list[str]) -> int:
     return 0
 
 
+def cmd_fresh(db: str, weave_dir: str) -> int:
+    """Acknowledge an empty catalog for a database that never attempted a load.
+
+    Only when .weave/ holds no state.sql and no delta file: then the empty
+    graph is the whole committed state and this database's base is known.
+    Anything else is left unacknowledged, which fences until a load.
+    """
+    entries: list[tuple[str, str]] = []
+    algo = "sha1"
+    # No .weave/ yet (wv init creates the database first): no committed state
+    # at all, the empty catalog. catalog() refuses a missing directory.
+    if os.path.isdir(weave_dir):
+        try:
+            entries, algo = catalog(weave_dir)
+        except (CatalogError, OSError):
+            return 0
+    if entries:
+        return 0
+    conn = _connect(db)
+    conn.execute("BEGIN IMMEDIATE")
+    if conn.execute("SELECT 1 FROM _weave_load_attempt WHERE id = 1").fetchone():
+        conn.execute("COMMIT")
+        return 0
+    conn.execute("INSERT INTO _weave_load_ack (id, checkpoint, files, at) VALUES (1, ?, 0, ?)",
+                 (tree_id(entries, algo), _now()))
+    _set_attempt(conn, "complete", "")
+    conn.execute("COMMIT")
+    return 0
+
+
+_GUARD_TABLES = ("nodes", "tombstones")
+
+
+def _dump_rows(path: str) -> sqlite3.Connection:
+    """The nodes and tombstones of a state.sql dump, in an in-memory database."""
+    mem = sqlite3.connect(":memory:")
+    heads = tuple(f"{verb} {t}" for verb in ("CREATE TABLE", "INSERT INTO") for t in _GUARD_TABLES)
+    buf = ""
+    stmts: list[str] = []
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            if not buf and not line.startswith(heads):
+                continue
+            buf += line
+            if sqlite3.complete_statement(buf):
+                stmts.append(buf)
+                buf = ""
+    # One script in one transaction: a third faster than a statement at a time.
+    mem.executescript("BEGIN;\n" + "".join(stmts) + "COMMIT;\n")
+    for t in _GUARD_TABLES:
+        if not _table_exists(mem, t):
+            raise CatalogError(f"{path} has no {t} table")
+    return mem
+
+
+def cmd_regressions(committed: str, new: str) -> int:
+    """Print what a new dump loses against the committed one; 1 if anything.
+
+    A committed node absent from the new dump with no node tombstone there, and
+    a committed done node not done in the new dump whose row is not newer: the
+    signature of a database behind the committed graph (wv-e4f7dc), at any size.
+    """
+    old = _dump_rows(committed)
+    cur = _dump_rows(new)
+    new_rows = {r[0]: (r[1], r[2] or "") for r in
+                cur.execute("SELECT id, status, updated_at FROM nodes")}
+    gone = {r[0] for r in cur.execute("SELECT id FROM tombstones WHERE kind = 'node'")}
+    found = 0
+    for nid, status, updated in old.execute("SELECT id, status, updated_at FROM nodes ORDER BY id"):
+        row = new_rows.get(nid)
+        if row is None:
+            if nid not in gone:
+                print(f"dropped_committed\t{nid}")
+                found += 1
+        elif status == "done" and row[0] != "done" and row[1] <= (updated or ""):
+            print(f"reverted_close\t{nid}\t{row[0]}")
+            found += 1
+    return 1 if found else 0
+
+
+def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
+    row: object = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                               (name,)).fetchone()
+    return row is not None
+
+
 def cmd_unloaded(db: str, weave_dir: str) -> int:
-    """Print delta files neither loaded nor published here; 1 if any."""
+    """Judge whether state.sql may be written from DB; see the module docstring."""
     try:
         conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5.0)
-        acked = conn.execute(
-            "SELECT 1 FROM _weave_load_ack k JOIN _weave_load_attempt a "
-            "ON a.id = 1 AND a.state = 'complete'").fetchone()
-    except sqlite3.Error:
-        return 0
-    if not acked:
-        return 0
-    known = {r[0] for r in conn.execute("SELECT path FROM _weave_load_ack_files")}
+        attempt = None
+        if _table_exists(conn, "_weave_load_attempt"):
+            attempt = conn.execute(
+                "SELECT state, reasons FROM _weave_load_attempt WHERE id = 1").fetchone()
+        acked = None
+        if attempt and attempt[0] == "complete" and _table_exists(conn, "_weave_load_ack"):
+            acked = conn.execute("SELECT 1 FROM _weave_load_ack WHERE id = 1").fetchone()
+        emitted: set[str] = set()
+        if _table_exists(conn, "_weave_emitted_deltas"):
+            emitted = {r[0] for r in conn.execute("SELECT path FROM _weave_emitted_deltas")}
+        known = set(emitted)
+        if acked:
+            known |= {r[0] for r in conn.execute("SELECT path FROM _weave_load_ack_files")}
+    except sqlite3.Error as exc:
+        print(f"the database could not be read: {exc}")
+        return 6
     try:
-        known |= {r[0] for r in conn.execute("SELECT path FROM _weave_emitted_deltas")}
-    except sqlite3.Error:
-        pass  # loaded before this table existed: only the ack is known
-    on_disk = [p for p in _walk(os.path.realpath(weave_dir))
-               if p.startswith("deltas/") and "/.staging-" not in p]
-    missing = sorted(set(on_disk) - known)
+        on_disk = _walk(os.path.realpath(weave_dir))
+    except OSError as exc:
+        print(f"the catalog could not be listed: {exc}")
+        return 6
+    if attempt and attempt[0] != "complete":
+        print(f"the last load attempt is {attempt[0]}" + (f": {attempt[1]}" if attempt[1] else ""))
+        return 5
+    if not acked:
+        foreign = [p for p in on_disk if p not in emitted and "/.staging-" not in p]
+        if not foreign:
+            return 0
+        print("no load of this .weave/ was ever acknowledged; it holds "
+              + ", ".join(foreign[:3]) + (f" and {len(foreign) - 3} more" if len(foreign) > 3 else ""))
+        return 4
+    missing = sorted(p for p in on_disk
+                     if p.startswith("deltas/") and "/.staging-" not in p and p not in known)
     for path in missing:
         print(path)
     return 1 if missing else 0
 
 
+def cmd_digest(weave_dir: str) -> int:
+    """Print a digest of the catalog."""
+    print(digest(catalog(weave_dir)[0]))
+    return 0
+
+
+def cmd_checkpoint(weave_dir: str) -> int:
+    """Print the checkpoint of the tree now."""
+    entries, algo = catalog(weave_dir)
+    print(tree_id(entries, algo))
+    return 0
+
+
+# name: (minimum args, maximum args or None for any, handler taking the args)
+_COMMANDS: dict[str, tuple[int, int | None, Callable[[list[str]], int]]] = {
+    "digest": (1, 1, lambda a: cmd_digest(a[0])),
+    "checkpoint": (1, 1, lambda a: cmd_checkpoint(a[0])),
+    "begin": (1, 1, lambda a: cmd_begin(a[0])),
+    "finish": (3, None, lambda a: cmd_finish(a[0], a[1], a[2], a[3:])),
+    "show": (1, 1, lambda a: cmd_show(a[0])),
+    "emitted": (1, None, lambda a: cmd_emitted(a[0], a[1:])),
+    "regressions": (2, 2, lambda a: cmd_regressions(a[0], a[1])),
+    "fresh": (2, 2, lambda a: cmd_fresh(a[0], a[1])),
+    "unloaded": (2, 2, lambda a: cmd_unloaded(a[0], a[1])),
+}
+# The exit status for an error a subcommand did not catch: one that is not a
+# verdict of that subcommand.
+_ERROR_EXIT = {"unloaded": 6, "regressions": 2}
+
+
 def main(argv: list[str]) -> int:
     """Dispatch one subcommand; see the module docstring."""
-    if not argv:
+    cmd = argv[0] if argv else ""
+    args: list[str] = argv[1:]
+    spec = _COMMANDS.get(cmd)
+    if spec is None or len(args) < spec[0] or (spec[1] is not None and len(args) > spec[1]):
         print(__doc__, file=sys.stderr)
         return 2
-    cmd, args = argv[0], argv[1:]
     try:
-        if cmd == "digest" and len(args) == 1:
-            print(digest(catalog(args[0])[0]))
-            return 0
-        if cmd == "checkpoint" and len(args) == 1:
-            entries, algo = catalog(args[0])
-            print(tree_id(entries, algo))
-            return 0
-        if cmd == "begin" and len(args) == 1:
-            return cmd_begin(args[0])
-        if cmd == "finish" and len(args) >= 3:
-            return cmd_finish(args[0], args[1], args[2], args[3:])
-        if cmd == "show" and len(args) == 1:
-            return cmd_show(args[0])
-        if cmd == "emitted" and len(args) >= 1:
-            return cmd_emitted(args[0], args[1:])
-        if cmd == "unloaded" and len(args) == 2:
-            return cmd_unloaded(args[0], args[1])
+        return spec[2](args)
     except (CatalogError, OSError, sqlite3.Error) as exc:
         print(f"wv-load-ack: {exc}", file=sys.stderr)
-        return 1
-    print(__doc__, file=sys.stderr)
-    return 2
+        return _ERROR_EXIT.get(cmd, 1)
 
 
 if __name__ == "__main__":

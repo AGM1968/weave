@@ -41,7 +41,7 @@ check "the index keeps the selection order" "0 1 2" "$(gate_pool_launch_order '[
 
 echo "candidate lanes share one budget of slots (wv-428a92)"
 SUP="$ROOT/scripts/lib/wv-gate-supervisor.py"
-ST=$(mktemp -d)
+ST=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 gate_lanes_slots "$ST/s2" 2
 check "the budget is one slot file per job" "0 1" "$(ls "$ST/s2" | paste -sd ' ' -)"
 # slot_job <slots> <name> <seconds> [stop-file] — one supervised suite stand-in
@@ -120,6 +120,14 @@ for _ in $(seq 100); do [ -s "$ST/d1.stamp" ] && break; sleep 0.05; done
 rc=0; WV_GATE_SLOTS="$ST/s1" WV_GATE_SLOT_STAMP="$ST/d2.stamp" python3 -I "$SUP" quick 1 true 2>/dev/null || rc=$?
 check "a 1s deadline is not spent waiting 1.5s for the slot" "0" "$rc"
 wait "$hpid"
+# An empty slot directory refuses at once (wv-db0969, replant supervisor-1): the
+# wait has no deadline and the stop file follows only a failed suite, so a quiet
+# empty set would poll until a signal. bounded turns that regression into 124.
+mkdir -p "$ST/s0"; rc=0
+out=$(WV_GATE_SLOTS="$ST/s0" WV_GATE_SLOT_STAMP="$ST/e.stamp" \
+    bounded 10 python3 -I "$SUP" empty 60 touch "$ST/e.ran" 2>&1) || rc=$?
+check "an empty slot directory: exit 2 at once, named, the command never ran" "2 yes no" \
+    "$rc $([[ "$out" == *"holds no slot files"* ]] && echo yes || echo no) $([ -e "$ST/e.ran" ] && echo yes || echo no)"
 
 echo "the pool under shared slots: the wait is not the suite's cost, and a stopped waiter is not a failure"
 mkdir -p "$ST/repo/tests"; git -C "$ST/repo" init -q
@@ -244,7 +252,7 @@ echo "a lane's pool settings do not reach a gate its suite runs (nested boundary
 # _pc_pool_record=0 mattered.
 # Canonical from the start: the scratch allocator returns physical paths, and
 # macOS TMPDIR (/var/folders) is a symlink to /private/var (wv-e6ca42).
-NT=$(mktemp -d); NT=$(cd "$NT" && pwd -P)
+NT=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX"); NT=$(cd "$NT" && pwd -P)
 mkdir -p "$NT/outer/tests" "$NT/inner/tests"
 git -C "$NT/outer" init -q
 git -C "$NT/inner" init -q
@@ -634,6 +642,30 @@ check "(control) this host's tar refuses a non-archive" "yes" "$([ "$tar_st" -ne
 check "failed lane extraction names operation and the tar's own status" "yes" \
     "$([[ "$out" == *"extract"* && "$out" == *"status $tar_st)"* ]] && echo yes || echo no)"
 rm -rf "$NT"
+
+echo "the printed frozen repeat cleans its scratch and keeps the suite's status (wv-fd4b7b)"
+RT=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
+mkdir -p "$RT/lib" "$RT/root"
+# A stand-in runner: fills the work tree it is given, records where, exits 3.
+cat > "$RT/lib/wv-gate-suite.py" <<'PY'
+import sys, pathlib
+work = pathlib.Path(sys.argv[sys.argv.index("--work") + 1])
+work.mkdir()
+(work / "blob").write_bytes(b"x" * 4096)
+pathlib.Path(sys.argv[0]).with_name("seen").write_text(str(work.parent))
+sys.exit(3)
+PY
+rerun=$(_GATE_SUITE_LIB="$RT/lib" REPO_ROOT="$RT" _pc_suite_tree=abc _pc_suite_base="" WV_SCRATCH_ROOT="$RT/root" \
+    gate_pool_frozen_rerun tests/x.sh)
+rc=0; WV_SCRATCH_ROOT=/nonexistent bash -c "$rerun" >/dev/null 2>&1 || rc=$?
+check "the repeat keeps the suite's exit status" "3" "$rc"
+seen=$(cat "$RT/lib/seen" 2>/dev/null)
+check "the work tree was made under the scratch root" "yes" "$([[ "$seen" == "$RT/root/wv-rerun."* ]] && echo yes || echo no)"
+check "the repeat removes its work tree" "gone" "$([ -n "$seen" ] && [ ! -e "$seen" ] && echo gone || echo "left: $seen")"
+check "the scratch root keeps nothing" "0" "$(find "$RT/root" -mindepth 1 | wc -l | tr -d ' ')"
+[ -z "$seen" ] || [[ "$seen" == "$RT"/* ]] || rm -rf -- "$seen"  # an old leak, removed
+check "(control) the stand-in did write a work tree" "yes" "$([ -n "$seen" ] && echo yes || echo no)"
+rm -rf "$RT"
 
 echo ""
 echo "gate pool order: $pass/$run passed"

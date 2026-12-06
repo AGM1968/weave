@@ -1803,8 +1803,8 @@ class TestSelectCandidates:
     def test_fast_mode_with_focus_returns_impacted_subset(self) -> None:
         focus = _node("wv-focus")
         parent = _node("wv-parent")
-        sibling = _node("wv-sibling")
-        unrelated = _node("wv-other")
+        sibling = _node("wv-sibling", gh_issue=20)
+        unrelated = _node("wv-other", gh_issue=21)
         nodes = [focus, parent, sibling, unrelated]
         edges = [
             Edge(source="wv-focus", target="wv-parent",
@@ -1814,7 +1814,8 @@ class TestSelectCandidates:
         ]
         with patch("weave_gh.data.get_edges_for_node", return_value=edges):
             result = select_candidates(
-                nodes, mode=Mode.FAST, focus_node_id="wv-focus"
+                nodes, mode=Mode.FAST, focus_node_id="wv-focus",
+                issues=[_issue(20), _issue(21)],
             )
         ids = {n.id for n in result}
         assert ids == {"wv-focus", "wv-parent"}
@@ -1824,19 +1825,55 @@ class TestSelectCandidates:
     def test_fast_mode_without_focus_uses_active_nodes(self) -> None:
         active1 = _node("wv-act1", status="active")
         active2 = _node("wv-act2", status="active")
-        todo = _node("wv-todo", status="todo")
+        todo = _node("wv-todo", status="todo", gh_issue=30)
         nodes = [active1, active2, todo]
         with patch("weave_gh.data.get_edges_for_node", return_value=[]):
-            result = select_candidates(nodes, mode=Mode.FAST, focus_node_id=None)
+            result = select_candidates(
+                nodes, mode=Mode.FAST, focus_node_id=None, issues=[_issue(30)]
+            )
         ids = {n.id for n in result}
         assert "wv-act1" in ids
         assert "wv-act2" in ids
         assert "wv-todo" not in ids
 
     def test_fast_mode_no_focus_no_active_returns_empty(self) -> None:
-        nodes = [_node("wv-a", status="todo"), _node("wv-b", status="todo")]
+        nodes = [
+            _node("wv-a", status="todo", gh_issue=31),
+            _node("wv-b", status="todo", gh_issue=32),
+        ]
         with patch("weave_gh.data.get_edges_for_node", return_value=[]):
-            result = select_candidates(nodes, mode=Mode.FAST, focus_node_id=None)
+            result = select_candidates(
+                nodes, mode=Mode.FAST, focus_node_id=None,
+                issues=[_issue(31), _issue(32)],
+            )
+        assert result == []
+
+    def test_fast_mode_adds_open_node_without_issue(self) -> None:
+        """wv-b61cf6: a new open node with no issue, linked to nothing, is a
+        candidate, so the default fast sync creates its issue."""
+        focus = _node("wv-focus", status="active", gh_issue=40)
+        new = _node("wv-new", status="todo")
+        synced = _node("wv-synced", status="todo", gh_issue=41)
+        done = _node("wv-old", status="done")
+        with patch("weave_gh.data.get_edges_for_node", return_value=[]):
+            result = select_candidates(
+                [focus, new, synced, done], mode=Mode.FAST,
+                focus_node_id="wv-focus", issues=[_issue(40), _issue(41)],
+            )
+        assert [n.id for n in result] == ["wv-focus", "wv-new"]
+
+    def test_fast_mode_skips_open_nodes_full_mode_would_not_create(self) -> None:
+        """The added set is planned_creations': findings, test and no_sync
+        nodes, and a node whose issue is found by body, stay out."""
+        finding = _node("wv-find", status="todo", type="finding")
+        no_sync = _node("wv-nosync", status="todo", no_sync=True)
+        matched = _node("wv-matched", status="todo")
+        issues = [_issue(50, body="**Weave ID:** `wv-matched`")]
+        with patch("weave_gh.data.get_edges_for_node", return_value=[]):
+            result = select_candidates(
+                [finding, no_sync, matched], mode=Mode.FAST,
+                focus_node_id=None, issues=issues,
+            )
         assert result == []
 
     def test_fast_mode_adds_done_node_with_open_issue(self) -> None:
@@ -2045,7 +2082,7 @@ class TestFastVsFullTraversal:
 
     def test_fast_mode_records_candidate_count(self) -> None:
         focus = _node("wv-focus", status="active")
-        other = _node("wv-other", status="todo")
+        other = _node("wv-other", status="todo", gh_issue=60)
         nodes = [focus, other]
         stats = SyncStats()
         with patch("weave_gh.data.get_edges_for_node", return_value=[]), patch(
@@ -2054,7 +2091,7 @@ class TestFastVsFullTraversal:
             "weave_gh.phases._handle_existing_issue", return_value=None
         ):
             sync_weave_to_github(
-                nodes, [], "owner/repo", "https://github.com/owner/repo",
+                nodes, [_issue(60)], "owner/repo", "https://github.com/owner/repo",
                 {n.id: n for n in nodes}, stats,
                 mode=Mode.FAST, focus_node_id="wv-focus",
             )

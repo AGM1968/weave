@@ -61,8 +61,8 @@ _hook_patch_payload() {
 _hook_pre_tool_use() {
     local input="$1" format="$2" guard notes err out rc reason active_id
     local decided="" err_all="" faulted=false ctx ctx_all=""
-    notes=$(mktemp -t wv-ptu-notes-XXXXXX)
-    err=$(mktemp -t wv-ptu-err-XXXXXX)
+    notes=$(mktemp "${TMPDIR:-/tmp}/wv-ptu-notes-XXXXXX")
+    err=$(mktemp "${TMPDIR:-/tmp}/wv-ptu-err-XXXXXX")
     for guard in edit claim close dedup; do
         : > "$err"
         set +e

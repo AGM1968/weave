@@ -1,0 +1,68 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "deferred-implementation-landed",
+  "shape": "deferred-with-landed-implementation",
+  "summary": "A parked, high-risk node with an old claim whose implementation commits have landed: still deferred, with a re-judge caveat from commit trailers, never closed from prose.",
+  "provenance": {
+    "observed": "2026-11-26",
+    "nodes": [
+      "wv-a75d98"
+    ],
+    "note": "drift case; owner 2026-11-26"
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-26",
+    "basis": "judge panel 180935b26 (docs/findings/judge-queue-labels-s0-2026-11-26) and owner rulings on Q5, Q8",
+    "corrections": [
+      "2026-11-26 correction (wv-d92d61): the deferral was marked only by deferral_kind, which wv_deferral_metadata_predicate ignores (it reads deferred, blocked_until, blocked_on); the node now carries deferred=true and keeps deferral_kind as description. Labels unchanged."
+    ]
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    },
+    "live_local_actors": [],
+    "commit_trailers": {
+      "wv-0f001": 3
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-0f001",
+        "text": "task: lane identity step one",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "risk_level": "high",
+          "claimed_by": "agent-e",
+          "deferral_kind": "parked",
+          "deferred": true
+        }
+      }
+    ],
+    "edges": []
+  },
+  "expected": {
+    "wv-0f001": {
+      "disposition": "deferred",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "reasons": [
+        "active_deferral"
+      ],
+      "caveats": [
+        "claimed_by_other",
+        "implementation_commits_exist",
+        "high_risk_orphan"
+      ]
+    }
+  }
+}

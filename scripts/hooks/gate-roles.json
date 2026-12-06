@@ -15,6 +15,7 @@
     "scripts/lib/wv-gate-snapshot.sh",
     "scripts/lib/wv-gate-lanes.sh",
     "scripts/lib/wv-gate-hold.sh",
+    "scripts/lib/wv-lock.sh",
     "scripts/lib/wv-clock.sh",
     "scripts/wv",
     "scripts/cmd/wv-cmd-gate.sh",

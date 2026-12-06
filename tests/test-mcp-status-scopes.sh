@@ -8,7 +8,7 @@ export WV_CALL_SOURCE=test
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WV="$ROOT/scripts/wv"
-TMP=$(mktemp -d)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 export WV_HOT_ZONE="$TMP/hotzone"
 export HOME="$TMP/home"
 mkdir -p "$HOME" "$TMP/bin"

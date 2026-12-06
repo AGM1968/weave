@@ -66,36 +66,48 @@ _WV_ATTEMPT_POLICY_IDENTITY=""
 _WV_ATTEMPT_POLICY_SCHEMA=""
 
 wv_json_escape() {
-    local value="${1:-}" result="" char escaped index code
+    local _wje
+    wv_json_escape_to _wje "${1:-}"
+    printf '%s' "$_wje"
+}
+
+# wv_json_escape_to <var> <value> -- wv_json_escape into a variable, with no
+# subshell: building one journal line through $(wv_json_escape ...) forked a
+# dozen times per event (wv-5b58b5).
+wv_json_escape_to() {
+    # Locals carry a private prefix: printf -v writes whatever variable the
+    # caller names, and a local of that name would capture the result.
+    local _wje_var="$1" _wje_v="${2:-}" _wje_r="" _wje_c _wje_e _wje_i _wje_n
     # Nothing to escape: no backslash, no quote, no control character (every
     # code below 32 is [:cntrl:] in every locale). The loop below would copy
     # such a value unchanged one character at a time (wv-2ddb44).
-    case "$value" in
+    case "$_wje_v" in
         *[\\\"[:cntrl:]]*) ;;
-        *) printf '%s' "$value"; return 0 ;;
+        *) printf -v "$_wje_var" '%s' "$_wje_v"; return 0 ;;
     esac
-    for ((index = 0; index < ${#value}; index++)); do
-        char="${value:index:1}"
-        case "$char" in
-            \\) result+='\\' ;;
-            '"') result+='\"' ;;
-            $'\b') result+='\b' ;;
-            $'\f') result+='\f' ;;
-            $'\n') result+='\n' ;;
-            $'\r') result+='\r' ;;
-            $'\t') result+='\t' ;;
+    for ((_wje_i = 0; _wje_i < ${#_wje_v}; _wje_i++)); do
+        _wje_c="${_wje_v:_wje_i:1}"
+        # shellcheck disable=SC1003  # '\\' is two literal backslashes: JSON's escaped backslash
+        case "$_wje_c" in
+            \\) _wje_r+='\\' ;;
+            '"') _wje_r+='\"' ;;
+            $'\b') _wje_r+='\b' ;;
+            $'\f') _wje_r+='\f' ;;
+            $'\n') _wje_r+='\n' ;;
+            $'\r') _wje_r+='\r' ;;
+            $'\t') _wje_r+='\t' ;;
             *)
-                printf -v code '%d' "'$char"
-                if [ "$code" -lt 32 ]; then
-                    printf -v escaped '\\u%04x' "$code"
-                    result+="$escaped"
+                printf -v _wje_n '%d' "'$_wje_c"
+                if [ "$_wje_n" -lt 32 ]; then
+                    printf -v _wje_e '\\u%04x' "$_wje_n"
+                    _wje_r+="$_wje_e"
                 else
-                    result+="$char"
+                    _wje_r+="$_wje_c"
                 fi
                 ;;
         esac
     done
-    printf '%s' "$result"
+    printf -v "$_wje_var" '%s' "$_wje_r"
 }
 
 # Evidence mode has no default path on purpose: falling back to a shared default
@@ -122,18 +134,36 @@ _wv_attempt_verdict_marker() {
 }
 
 wv_attempt_verdict_count() {
-    local marker
+    local marker lines=()
     marker=$(_wv_attempt_verdict_marker)
     [ -f "$marker" ] || { printf 0; return 0; }
-    wc -l < "$marker" | tr -d ' '
+    # Counted in bash: every marker line is newline-terminated (the emitter
+    # writes '%s\n'), so the array length is wc -l's answer without two forks
+    # on every journaled call (wv-5b58b5).
+    mapfile -t lines < "$marker" || return 1
+    printf '%s' "${#lines[@]}"
 }
 
 # The rules this call recorded a verdict for, sorted and unique, one per line.
+# An empty marker -- most calls -- needs no sort.
 wv_attempt_evaluated_rules() {
     local marker
     marker=$(_wv_attempt_verdict_marker)
-    [ -f "$marker" ] || return 0
+    [ -s "$marker" ] || return 0
     sort -u "$marker"
+}
+
+# _wv_attempt_set_minus <a> <b> -- the lines of sorted list <a> that are not in
+# <b>, in <a>'s order: comm -23 over two sorted lists, in bash. Empty lines are
+# never members.
+_wv_attempt_set_minus() {
+    local -A drop=()
+    local x
+    while IFS= read -r x; do [ -n "$x" ] && drop["$x"]=1; done <<< "$2"
+    while IFS= read -r x; do
+        [ -n "$x" ] && [ -z "${drop[$x]:-}" ] && printf '%s\n' "$x"
+    done <<< "$1"
+    return 0
 }
 
 # wv_attempt_verdicts_claim — take the marker for this call_id, exclusively.
@@ -172,12 +202,41 @@ _wv_attempt_rules_json() {
 }
 
 # Rules the journal itself holds a policy_verdict for under this call_id.
+#
+# Read from the journal, but only from the byte offset it had when this call's
+# call_started was written (_WV_ATTEMPT_JOURNAL_OFFSET): a verdict of this call
+# cannot precede its own start. Scanning the whole file made every journaled
+# call cost time in proportion to the journal's size (wv-5b58b5). When the
+# journal was rotated since the offset was taken, the window is the rest of the
+# previous generation and all of the current file. With no offset recorded the
+# whole file is read, as before.
 _wv_attempt_journaled_rules() {
-    local path
+    local path off size line rules=""
     path=$(wv_attempt_journal_path) || return 0
     [ -f "$path" ] || return 0
-    grep -F "\"call_id\":\"$_WV_ATTEMPT_CALL_ID\"" "$path" | grep -F '"event":"policy_verdict"' |
-        sed -n 's/.*"rule":"\([a-z0-9_]*\)".*/\1/p' | sort -u
+    off="${_WV_ATTEMPT_JOURNAL_OFFSET:-0}"
+    [[ "$off" =~ ^[0-9]+$ ]] || off=0
+    size=$(wv_stat size "$path") || size=0
+    while IFS= read -r line; do
+        case "$line" in
+            *"\"call_id\":\"$_WV_ATTEMPT_CALL_ID\""*) ;;
+            *) continue ;;
+        esac
+        case "$line" in *'"event":"policy_verdict"'*) ;; *) continue ;; esac
+        # Greedy, as the sed it replaces: the last "rule" field of the line.
+        [[ "$line" =~ .*\"rule\":\"([a-z0-9_]*)\" ]] && rules+="${BASH_REMATCH[1]}"$'\n'
+    done < <(
+        if [ "$off" -gt 0 ] && [ "$size" -lt "$off" ] && [ -f "$path.1" ]; then
+            tail -c +"$((off + 1))" -- "$path.1" 2>/dev/null
+            cat -- "$path" 2>/dev/null
+        elif [ "$off" -gt 0 ] && [ "$size" -ge "$off" ]; then
+            tail -c +"$((off + 1))" -- "$path" 2>/dev/null
+        else
+            cat -- "$path" 2>/dev/null
+        fi
+    )
+    [ -n "$rules" ] || return 0
+    printf '%s' "$rules" | sort -u
 }
 
 # wv_attempt_policy_json — the call's policy provenance, for call_completed.
@@ -195,10 +254,16 @@ wv_attempt_policy_json() {
     evaluated=$(wv_attempt_evaluated_rules)
     journaled=$(_wv_attempt_journaled_rules)
     if declare -F _wv_policy_applicable >/dev/null; then
-        applicable=$(_wv_policy_applicable "$_WV_ATTEMPT_OPERATION" "$_WV_ATTEMPT_SUBOPERATION" |
-            tr ' ' '\n' | sed '/^$/d' | sort -u)
-        extra=$(comm -13 <(printf '%s\n' "$applicable" | sed '/^$/d') <(printf '%s\n' "$evaluated" | sed '/^$/d'))
-        missing=$(comm -23 <(printf '%s\n' "$applicable" | sed '/^$/d') <(printf '%s\n' "$evaluated" | sed '/^$/d'))
+        # The set arithmetic is done in bash: the tr/sed/sort and comm/sed
+        # pipelines it replaces cost about a dozen forks per journaled call,
+        # most of them over empty lists (wv-5b58b5). Same lists, same order.
+        local rule_words rule_lines="" w
+        rule_words=$(_wv_policy_applicable "$_WV_ATTEMPT_OPERATION" "$_WV_ATTEMPT_SUBOPERATION")
+        for w in $rule_words; do rule_lines+="$w"$'\n'; done
+        applicable=""
+        [ -z "$rule_lines" ] || applicable=$(printf '%s' "$rule_lines" | sort -u)
+        extra=$(_wv_attempt_set_minus "$evaluated" "$applicable")
+        missing=$(_wv_attempt_set_minus "$applicable" "$evaluated")
     else
         applicable="" extra="" missing=""
         state="inconsistent"
@@ -331,7 +396,8 @@ wv_attempt_emit() {
             *=*)
                 key="${pair%%=*}"; value="${pair#*=}"
                 [ "$key" = "rule" ] && rule="$value"
-                body+=",\"$key\":\"$(wv_json_escape "$value")\""
+                wv_json_escape_to value "$value"
+                body+=",\"$key\":\"$value\""
                 ;;
             *)
                 _wv_attempt_fail "attempt journal field '$pair' is neither key=value nor key:=json"
@@ -356,19 +422,58 @@ wv_attempt_emit() {
 
     local parent_json="null"
     [ -n "${_WV_ATTEMPT_PARENT_CALL_ID:-}" ] &&
-        parent_json="\"$(wv_json_escape "$_WV_ATTEMPT_PARENT_CALL_ID")\""
+        { wv_json_escape_to parent_json "$_WV_ATTEMPT_PARENT_CALL_ID"; parent_json="\"$parent_json\""; }
 
-    line=$(printf '{"format":"%s","event":"%s","ts":"%s","call_id":"%s","parent_call_id":%s,"workflow_id":"%s","trace_id":"%s","source":"%s","repo_root":"%s","operation":"%s","suboperation":"%s","evidence_class":"%s","mutation_targets":%s,"registry_identity":"%s","registry_schema":"%s","policy_identity":"%s","policy_schema":"%s","causal_identity_before":%s%s}' \
-        "$WV_ATTEMPT_JOURNAL_FORMAT" "$event" "$(wv_now us)" \
-        "$(wv_json_escape "$_WV_ATTEMPT_CALL_ID")" "$parent_json" "$(wv_json_escape "$_WV_ATTEMPT_WORKFLOW_ID")" \
-        "$(wv_json_escape "$_WV_ATTEMPT_TRACE_ID")" "$(wv_json_escape "$_WV_ATTEMPT_SOURCE")" \
-        "$(wv_json_escape "$_WV_ATTEMPT_REPO_ROOT")" "$(wv_json_escape "$_WV_ATTEMPT_OPERATION")" \
-        "$(wv_json_escape "$_WV_ATTEMPT_SUBOPERATION")" "$(wv_json_escape "$_WV_ATTEMPT_EVIDENCE_CLASS")" \
-        "${_WV_ATTEMPT_TARGETS:-[]}" "$(wv_json_escape "$_WV_ATTEMPT_REGISTRY_IDENTITY")" \
-        "$(wv_json_escape "$_WV_ATTEMPT_REGISTRY_SCHEMA")" "$(wv_json_escape "$_WV_ATTEMPT_POLICY_IDENTITY")" \
-        "$(wv_json_escape "$_WV_ATTEMPT_POLICY_SCHEMA")" "${_WV_ATTEMPT_CAUSAL_BEFORE:-null}" "$body")
+    # Every field is escaped into a variable and the line is built with
+    # printf -v: the $(wv_json_escape ...) form forked a dozen subshells per
+    # event (wv-5b58b5). Same fields, same order, same bytes.
+    local ts e_call e_wf e_trace e_src e_repo e_op e_sub e_class e_rid e_rschema e_pid e_pschema
+    wv_now us ts || ts=""
+    wv_json_escape_to e_call "$_WV_ATTEMPT_CALL_ID"
+    wv_json_escape_to e_wf "$_WV_ATTEMPT_WORKFLOW_ID"
+    wv_json_escape_to e_trace "$_WV_ATTEMPT_TRACE_ID"
+    wv_json_escape_to e_src "$_WV_ATTEMPT_SOURCE"
+    wv_json_escape_to e_repo "$_WV_ATTEMPT_REPO_ROOT"
+    wv_json_escape_to e_op "$_WV_ATTEMPT_OPERATION"
+    wv_json_escape_to e_sub "$_WV_ATTEMPT_SUBOPERATION"
+    wv_json_escape_to e_class "$_WV_ATTEMPT_EVIDENCE_CLASS"
+    wv_json_escape_to e_rid "$_WV_ATTEMPT_REGISTRY_IDENTITY"
+    wv_json_escape_to e_rschema "$_WV_ATTEMPT_REGISTRY_SCHEMA"
+    wv_json_escape_to e_pid "$_WV_ATTEMPT_POLICY_IDENTITY"
+    wv_json_escape_to e_pschema "$_WV_ATTEMPT_POLICY_SCHEMA"
+    printf -v line '{"format":"%s","event":"%s","ts":"%s","call_id":"%s","parent_call_id":%s,"workflow_id":"%s","trace_id":"%s","source":"%s","repo_root":"%s","operation":"%s","suboperation":"%s","evidence_class":"%s","mutation_targets":%s,"registry_identity":"%s","registry_schema":"%s","policy_identity":"%s","policy_schema":"%s","causal_identity_before":%s%s}' \
+        "$WV_ATTEMPT_JOURNAL_FORMAT" "$event" "$ts" \
+        "$e_call" "$parent_json" "$e_wf" \
+        "$e_trace" "$e_src" \
+        "$e_repo" "$e_op" \
+        "$e_sub" "$e_class" \
+        "${_WV_ATTEMPT_TARGETS:-[]}" "$e_rid" \
+        "$e_rschema" "$e_pid" \
+        "$e_pschema" "${_WV_ATTEMPT_CAUSAL_BEFORE:-null}" "$body"
 
-    if ! { hot_zone_ensure "${path%/*}" && printf '%s\n' "$line" >> "$path"; } 2>/dev/null; then
+    # The directory is ensured once per process, not per event (wv-5b58b5); a
+    # directory removed later still fails the append below and is reported.
+    if [ "${_WV_ATTEMPT_DIR_READY:-}" != "${path%/*}" ]; then
+        if ! hot_zone_ensure "${path%/*}" 2>/dev/null; then
+            _wv_attempt_fail "attempt journal write failed at $path"
+            return 1
+        fi
+        _WV_ATTEMPT_DIR_READY="${path%/*}"
+    fi
+    if [ "$event" = "call_started" ]; then
+        # Where this call's rows begin: _wv_attempt_journaled_rules reads only
+        # from here (a missing journal starts at 0). One stat serves this and
+        # the rotation check.
+        _WV_ATTEMPT_JOURNAL_OFFSET=$(wv_stat size "$path" 2>/dev/null) || _WV_ATTEMPT_JOURNAL_OFFSET=0
+        # A permanent analytics journal is size-bounded like the call log; an
+        # evidence journal is a counted ledger and is never rotated.
+        if ! wv_attempt_evidence_mode \
+            && wv_log_over_bound "$_WV_ATTEMPT_JOURNAL_OFFSET" "${WV_ATTEMPT_JOURNAL_MAX_BYTES:-67108864}"; then
+            wv_log_rotate "$path" "${WV_ATTEMPT_JOURNAL_MAX_BYTES:-67108864}"
+            [ -f "$path" ] || _WV_ATTEMPT_JOURNAL_OFFSET=0
+        fi
+    fi
+    if ! printf '%s\n' "$line" 2>/dev/null >> "$path"; then
         _wv_attempt_fail "attempt journal write failed at $path"
         return 1
     fi
@@ -401,15 +506,76 @@ wv_policy_verdict() {
     [ -n "$bypass" ] && fields+=("bypass=$bypass")
     [ -n "$detail" ] && fields+=("detail=$detail")
     [ -n "$clause" ] && fields+=("clause:=$clause")
+    # A deny is the rule's own decision, so the call's reason is attested here
+    # once rather than at every gate that reaches it (wv-9c3fdd).
+    [ "$decision" != deny ] || wv_call_reason policy_denied
     wv_attempt_emit policy_verdict "${fields[@]}"
 }
 
-# wv_policy_refusal <category> <detail>
+# wv_policy_refusal <category> <detail> [reason-code]
 #
 # A refusal that is not a policy decision: input_validation, expected_conflict
 # or infrastructure_failure (contracts/policy-rules-v1.json non_policy_categories).
 # Recording it is what keeps a malformed argument or a lost race from being
 # counted as a counterweight event, or from vanishing.
+#
+# reason-code is the contracts/error-catalog-v1.json code for the call log.
+# Only expected_conflict implies one (conflict): input_validation covers both a
+# malformed request and a missing target, and infrastructure_failure does not
+# say which failure, so without a code the call stays unclassified rather than
+# carrying a guess, or an earlier reason the refusal superseded.
 wv_policy_refusal() {
+    local code="${3:-}"
+    [ -n "$code" ] || [ "$1" != expected_conflict ] || code=conflict
+    if [ -n "$code" ]; then wv_call_reason "$code"; else wv_call_reason_clear; fi
     wv_attempt_emit non_policy_refusal "category=$1" "detail=$2"
 }
+
+# wv_call_reason <code> — the catalog reason this call fails for (wv-9c3fdd).
+#
+# Observation only: it never changes an exit code or output, and a reason a
+# call records and then succeeds past is ignored, since exit 0 is success. The
+# reason goes to a file, not a variable, so a site inside $(...) or a helper
+# process reaches the call's row; scripts/wv gives every call its own file,
+# which keeps a nested wv's reason out of its parent's row. The last reason
+# recorded wins: a failing site states its own cause over a helper's.
+wv_call_reason() {
+    [ -n "${WV_CALL_REASON_FILE:-}" ] || return 0
+    case "$1" in ''|*[!a-z_]*) return 0 ;; esac
+    { printf '%s\n' "${1:0:64}" > "$WV_CALL_REASON_FILE"; } 2>/dev/null || true
+    return 0
+}
+
+# wv_call_reason_clear — a failure with no catalog reason: the call records
+# unclassified, not a reason an earlier step left behind.
+wv_call_reason_clear() {
+    [ -n "${WV_CALL_REASON_FILE:-}" ] || return 0
+    { : > "$WV_CALL_REASON_FILE"; } 2>/dev/null || true
+    return 0
+}
+
+# BEGIN GENERATED error-catalog classes (python3 scripts/weave_errors.py generate) -- DO NOT EDIT
+WV_ERROR_CATALOG_VERSION="weave.ipc.v1"
+WV_ERROR_CATALOG_IDENTITY="e4de78594e7289981251b213e9ab4f30c858d2138d2ca364fb6c959ad530db62"
+# _wv_error_class <code> prints the catalog exit_class of a reason code;
+# an unknown code prints nothing and returns 1.
+_wv_error_class() {
+    case "$1" in
+        conflict) printf %s transient ;;
+        deadline_exceeded) printf %s transient ;;
+        durability_pending) printf %s transient ;;
+        evidence_missing) printf %s policy ;;
+        evidence_stale) printf %s policy ;;
+        internal) printf %s internal ;;
+        invalid_argument) printf %s usage ;;
+        not_found) printf %s not_found ;;
+        outcome_unknown) printf %s transient ;;
+        policy_denied) printf %s policy ;;
+        provider_unavailable) printf %s transient ;;
+        repository_mismatch) printf %s usage ;;
+        stale_revision) printf %s transient ;;
+        unsupported_capability) printf %s usage ;;
+        *) return 1 ;;
+    esac
+}
+# END GENERATED error-catalog classes

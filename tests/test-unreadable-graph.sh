@@ -42,9 +42,13 @@ env WV_HOT_ZONE="$T/hot" WV_DB="$T/hot/brain.db" WV_PROJECT_DIR="$REPO" WV_CONFI
 [ -s "$REPO/.weave/state.sql" ] && ok "fixture: the graph is on disk" || bad "fixture: the graph is on disk"
 
 LOG="$T/db-ensure.log"
+# The test root is a regular file, so no zone can be created under it. A root
+# that merely did not exist was created on macOS, where the resolver makes the
+# test root's $TMPDIR parent itself (wv-19572f), and the graph was read (wv-f0666b).
+: > "$T/root-is-a-file"
 unreadable() {  # unreadable <wv args...>: run against a hot zone that cannot be created
     # bounded is a shell function, so env goes inside it: env cannot run a function.
-    bounded 60 env WV_TEST_MODE=1 WV_TEST_HOT_ZONE_ROOT="$T/no/such/root" WV_TEST_DB_ENSURE_LOG="$LOG" \
+    bounded 60 env WV_TEST_MODE=1 WV_TEST_HOT_ZONE_ROOT="$T/root-is-a-file" WV_TEST_DB_ENSURE_LOG="$LOG" \
         WV_PROJECT_DIR="$REPO" WV_CONFIG_DIR="$T/cfg" WV_AUTO_SYNC=0 WV_AUTO_CHECKPOINT=0 \
         "$WV" "$@" </dev/null >"$T/out" 2>"$T/err"
 }
@@ -85,6 +89,28 @@ if [ "${#offenders[@]}" -eq 0 ]; then
 else
     bad "every command that touched the unreadable graph exited nonzero" "$(printf '%s\n      ' "${offenders[@]}")"
 fi
+
+# A bare db_ensure call ignores its status, so the command runs on and reports
+# from whatever later reads return (wv-6b8a45). Each command-level call checks
+# it, or goes through wv_require_graph, which names the failure.
+bare=$(grep -rnE '^[[:space:]]*db_ensure[[:space:]]*(;|$|>|2>)' "$ROOT/scripts/cmd" \
+    | grep -vE 'db_ensure[^#]*(\|\||&&)')
+[ -z "$bare" ] && ok "no bare db_ensure call in scripts/cmd" \
+    || bad "no bare db_ensure call in scripts/cmd" "$(printf '%s\n      ' "$bare")"
+
+# One command per file that held a bare call fails with wv_require_graph's
+# error, not a report from an empty read.
+for line in "query status=todo" "remember a-fact" "tree" "bootstrap" "validate-finding wv-000000" \
+            "reindex" "index"; do
+    rc=0
+    # shellcheck disable=SC2086  # a command line, split on purpose
+    unreadable $line || rc=$?
+    if [ "$rc" -ne 0 ] && grep -q "cannot open the graph database" "$T/err"; then
+        ok "wv $line refuses with the unreadable-graph error"
+    else
+        bad "wv $line refuses with the unreadable-graph error" "rc=$rc: $(head -c 160 "$T/err" "$T/out" | tr '\n' ' ')"
+    fi
+done
 
 echo ""
 echo "Results: $pass/$run passed"

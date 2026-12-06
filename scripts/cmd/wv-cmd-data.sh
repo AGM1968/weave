@@ -603,40 +603,6 @@ wv_maint_shared_enter() {
     wv_maint_pending_refusal "$dir" "$who"
 }
 
-# _delta_compact — delete delta files older than WV_DELTA_RETAIN_DAYS (default 30).
-# SAFETY: only call manually (via `wv compact`) when all agents have loaded the
-# latest state. Auto-running after auto_sync is unsafe: state.sql uses merge=ours,
-# so a remote agent with an older state.sql can no longer replay compacted deltas.
-# Returns count of deleted files via echo (so callers can log it).
-_delta_compact() {
-    local weave_dir="$1"
-    local now="${2:-$(date +%s)}"
-    local retain_days="${WV_DELTA_RETAIN_DAYS:-30}"
-    [ "$retain_days" -eq 0 ] 2>/dev/null && return 0
-    local delta_root="$weave_dir/deltas"
-    [ -d "$delta_root" ] || return 0
-    local cutoff=$(( now - retain_days * 86400 ))
-    local deleted=0 delta_list
-    # A walk that fails is an error, not "nothing older" (wv-8ea297).
-    if ! delta_list=$(wv_delta_paths_by_name "$delta_root" -name '*.sql'); then
-        echo "wv: delta compaction could not list $delta_root" >&2
-        return 1
-    fi
-    while IFS= read -r delta; do
-        [ -n "$delta" ] || continue
-        local delta_name delta_ts
-        delta_name="${delta##*/}"
-        delta_ts="${delta_name%%-*}"
-        if [ "$delta_ts" -lt "$cutoff" ] 2>/dev/null; then
-            rm -f "$delta"
-            deleted=$(( deleted + 1 ))
-        fi
-    done <<< "$delta_list"
-    # Remove empty date subdirectories left behind
-    find "$delta_root" -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
-    echo "$deleted"
-}
-
 # Floor-guard: block a sync that would shrink state.sql drastically. This is the
 # data-loss prevention beyond the empty (0-node) check. The 2026-06-06 sandbox
 # incident dumped a partial 69-node DB over a committed 306-node state.sql: tmpfs
@@ -684,6 +650,35 @@ _sync_floor_guard_ok() {
         echo -e "${YELLOW}  Refusing to overwrite .weave/state.sql — likely a wiped/partial tmpfs DB (sandbox restart).${NC}" >&2
         echo -e "${YELLOW}  Recover: run 'wv load' to rehydrate from state.sql, or restore .weave from git.${NC}" >&2
         echo -e "${YELLOW}  Intentional shrink (e.g. prune)? Override: WV_FORCE_SYNC=1 wv sync  (or 'wv sync --force').${NC}" >&2
+        return 1
+    fi
+    # At any size (wv-e4f7dc): a committed node dropped without a tombstone,
+    # or a committed close reverted by an older row, is a database behind the
+    # committed graph. The ratio above sees neither; a stale zone exported 3
+    # nodes over 3 with one swapped out and one close undone.
+    local regress rrc=0 reason detail
+    regress=$(wv_export_regressions "$existing" "$new_sql") || rrc=$?
+    if [ "$rrc" -ne 0 ]; then
+        if [ "$rrc" -eq 1 ]; then
+            reason=$(printf '%s\n' "$regress" | cut -f1 | LC_ALL=C sort -u | paste -sd, -)
+            detail="the dump loses $(printf '%s\n' "$regress" | grep -c .) committed row(s): $reason"
+        else
+            reason=check_failed
+            detail="the dump could not be compared with the committed state"
+        fi
+        if [ -n "$bypass" ]; then
+            [ "${_WV_ATTEMPT_OPERATION:-sync}" != "sync" ] || wv_policy_verdict sync_shrink_floor allow yes "$bypass" \
+                "$detail" "{\"reason\":\"${reason//,/+}\"}"
+            return 0
+        fi
+        [ "${_WV_ATTEMPT_OPERATION:-sync}" != "sync" ] || wv_policy_verdict sync_shrink_floor deny yes "" \
+            "$detail" "{\"reason\":\"${reason//,/+}\"}"
+        {
+            echo -e "${RED}✗ Sync BLOCKED (content guard): $detail (wv-e4f7dc).${NC}"
+            sed -n '1,5s/^/    /p' <<< "$regress"
+            echo -e "${YELLOW}  The database is behind the committed graph. Recover: run 'wv load', then sync.${NC}"
+            echo -e "${YELLOW}  Intentional? Override: WV_FORCE_SYNC=1 wv sync  (or 'wv sync --force').${NC}"
+        } >&2
         return 1
     fi
     [ "${_WV_ATTEMPT_OPERATION:-sync}" != "sync" ] || wv_policy_verdict sync_shrink_floor allow no "" "the dump keeps at least the floor of the committed nodes"
@@ -1075,12 +1070,8 @@ auto_sync() {
         return 1
     fi
 
-    # NOTE: _delta_compact is NOT called here. Auto-compaction is unsafe in a
-    # multi-agent topology: state.sql uses merge=ours, so Agent B keeps its own
-    # (older) state.sql after a pull. If Agent A compacted + committed delta
-    # deletions, Agent B can no longer replay those deltas and silently loses
-    # Agent A's changes. Use `wv compact` manually only when all agents have
-    # loaded the latest state.
+    # No compaction here: deltas are removed only by wv compact --pre-cutover,
+    # which proves each one durable in the committed state first (wv-00a3ba).
 
     echo "$now" > "$stamp_file"
 
@@ -1136,6 +1127,8 @@ persist_or_refuse() {
         echo "  every other clone and after the next 'wv load'. Resolve the error above and"
         echo "  run 'wv sync'; the change is not lost until the hot zone is reset."
     } >&2
+    # The change is real but not durable: the catalog's durability_pending.
+    wv_call_reason durability_pending
     return 1
 }
 
@@ -1631,7 +1624,7 @@ cmd_sync() {
         journal_begin "sync" "{\"gh\":$gh_sync}"
     fi
 
-    db_ensure
+    wv_require_graph || return 1
     if ! _should_persist_weave_state; then
         _sync_empty_graph
         return $?
@@ -2402,7 +2395,39 @@ for w in d.get("lost_writes", []):
         if [ -n "$_v2_me" ]; then
             _v2_mine=$(awk -F'\t' -v me="$_v2_me" '$3 == me { print $1 }' <<< "$_V2_LOST_FENCE" | sort -u | paste -sd, -)
             if [ -n "$_v2_mine" ]; then
-                echo -e "${YELLOW}⚠ This checkout's own write lost on: ${_v2_mine} (actor ${_v2_me}). Another graph's value is kept; a claim this checkout made there is no longer held.${NC}" >&2
+                echo -e "${YELLOW}⚠ This checkout's own write lost on: ${_v2_mine} (actor ${_v2_me}). Another graph's value is kept; what this checkout wrote there (a claim, a text or metadata edit) is no longer in the graph.${NC}" >&2
+            fi
+        fi
+    fi
+    # Writes to a node this graph does not hold (wv-d53356): another graph
+    # deleted it (a tombstone), or this graph never had it (no tombstone). The
+    # replay refuses or skips them, no row is left to compare, and the
+    # lost-write report above never sees them. Named on the load after the merge
+    # (the replay scopes them to its snapshot lineage); the clone that made the
+    # edit is told it is gone, as for any other lost write, and where the edit
+    # still is: its delta operation, by id. No advice (owner ruling, wv-30c9e3
+    # point D): re-adding the node would make a new id without its links.
+    local dropped
+    dropped=$(printf '%s\n' "$out" | tail -1 | python3 -c '
+import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+except Exception:
+    sys.exit(0)
+for w in d.get("dropped_writes", []):
+    lin = w.get("lineage") or [None, None]
+    why = "deleted by %s" % w["deleted_by"] if w.get("deleted_by") else "not in this graph, no tombstone"
+    print("%s\t%s\t%s\t%s\t%s" % (w.get("entity"), lin[0], lin[1], why, w.get("operation_id") or "?"))
+' 2>/dev/null || true)
+    if [ -n "$dropped" ]; then
+        echo -e "${YELLOW}⚠ Delta v2 replay: $(( $(printf '%s\n' "$dropped" | wc -l) )) write(s) to node(s) this graph does not hold were dropped:${NC}" >&2
+        awk -F'\t' '{ printf "    %s (lineage %s %s; %s; operation %s)\n", $1, $2, $3, $4, $5 }' <<< "$dropped" >&2
+        local _v2_me_d _v2_dropped_mine
+        _v2_me_d=$(resolve_agent_id 2>/dev/null) || _v2_me_d=""
+        if [ -n "$_v2_me_d" ]; then
+            _v2_dropped_mine=$(awk -F'\t' -v me="$_v2_me_d" '$3 == me { printf "%s (operation %s)\n", $1, $5 }' <<< "$dropped" | sort -u | paste -sd, -)
+            if [ -n "$_v2_dropped_mine" ]; then
+                echo -e "${YELLOW}⚠ This checkout's own write lost on: ${_v2_dropped_mine} (actor ${_v2_me_d}). The node is not in this graph (deleted by another graph, or never here); the edit is not in the graph and remains only in that delta operation.${NC}" >&2
             fi
         fi
     fi
@@ -2922,7 +2947,7 @@ cmd_load() {
         umask "$prev_umask"
         return 1
     fi
-    chmod 700 "$WV_HOT_ZONE" 2>/dev/null || true
+    db_harden_mode 700 "$WV_HOT_ZONE"
     umask "$prev_umask"
 
     if [ "$if_changed" = true ] && [ -f "$WEAVE_DIR/state.sql" ] \
@@ -4095,12 +4120,11 @@ cmd_commit_refs() {
 # ═══════════════════════════════════════════════════════════════════════════
 
 cmd_compact() {
-    local older_than="${WV_DELTA_RETAIN_DAYS:-30}"
-    local dry_run=false
-    local force=false
-
-    # Stage A of docs/PROPOSAL-delta-retention.md: its own transaction, lock and
-    # recovery (wv-28ef47), never mixed with the age-based mode below.
+    # Stage A of docs/PROPOSAL-delta-retention.md is the only compaction: its
+    # own transaction, lock, recovery and claim gate (wv-28ef47). The age mode
+    # that deleted deltas by filename age, with no proof they were durable in
+    # a pushed state.sql, is retired (wv-00a3ba); Stage B (wv-42399a) is the
+    # future emission-retention path.
     case " $* " in
         *" --pre-cutover "*)
             local _a; local -a _pc_args=()
@@ -4109,104 +4133,18 @@ cmd_compact() {
             source "${WV_LIB_DIR:-$SCRIPT_DIR}/lib/wv-compact-pre-cutover.sh" || return 1
             cmd_compact_pre_cutover "${_pc_args[@]}"
             return ;;
+        *" --help "*|*" -h "*)
+            echo "Usage: wv compact --pre-cutover [--dry-run]"
+            echo "  Compact replayed deltas through Stage A: a transaction that proves"
+            echo "  each delta is in the committed state before removing it."
+            echo "  The age-based mode (no --pre-cutover) is retired: it deleted deltas"
+            echo "  by filename age with no proof they were durable."
+            return 0 ;;
     esac
-
-    while [ $# -gt 0 ]; do
-        case "$1" in
-            --older-than=*) older_than="${1#*=}" ;;
-            --dry-run) dry_run=true ;;
-            --force) force=true ;;
-            *) echo "Unknown option: $1" >&2; return 1 ;;
-        esac
-        shift
-    done
-
-    # Strip trailing 'd' if present (e.g. --older-than=14d → 14)
-    older_than="${older_than%d}"
-    if ! [[ "$older_than" =~ ^[0-9]+$ ]] || [ "$older_than" -eq 0 ]; then
-        echo "error: --older-than must be a positive integer (days)" >&2
-        return 1
-    fi
-
-    # Coordination gate: refuse to compact while other agents hold active claims.
-    # Deleting delta files that a concurrent agent hasn't replayed causes silent
-    # divergence — those changes are permanently lost for that agent. An
-    # unreadable graph read as zero claims and let deletion proceed (wv-90083c).
-    wv_require_graph || return 1
-    local active_claims
-    # A count that cannot be read is not zero (wv-4ccc98): this gate guards a
-    # deletion, and a busy or broken database used to read as "no claims".
-    active_claims=$(db_query "SELECT COUNT(*) FROM nodes WHERE status='active' AND json_extract(metadata, '\$.claimed_by') IS NOT NULL;" 2>/dev/null) \
-        && [[ "$active_claims" =~ ^[0-9]+$ ]] \
-        || { echo -e "${RED}✗${NC} cannot count claimed nodes in $WV_DB; refusing (an unread count is not zero)." >&2; return 1; }
-    if [ "$active_claims" -gt 0 ] && [ "$force" = true ]; then
-        wv_policy_verdict compact_waits_for_claims allow yes --force "compacted while agents held claims"
-    elif [ "$active_claims" -gt 0 ]; then
-        wv_policy_verdict compact_waits_for_claims deny yes "" \
-            "compacting now could delete deltas a claimed agent has not replayed"
-        echo -e "${RED}✗${NC} $active_claims node(s) currently claimed by agents." >&2
-        echo "  Active agents may not have replayed all deltas yet." >&2
-        echo "  Use --force to compact anyway, or wait until all agents finish." >&2
-        return 1
-    else
-        wv_policy_verdict compact_waits_for_claims allow no "" "no agent holds a claim"
-    fi
-
-    echo -e "${YELLOW}⚠${NC} Only run compact when all agents have loaded the latest state." \
-         "Compacted deltas cannot be replayed by agents with older state.sql." >&2
-
-    local delta_root="$WEAVE_DIR/deltas"
-    if [ ! -d "$delta_root" ]; then
-        echo "No deltas directory found; nothing to compact."
-        return 0
-    fi
-
-    local now
-    now=$(date +%s)
-    local cutoff=$(( now - older_than * 86400 ))
-    local deleted=0
-    local dry_list=()
-    local delta_list
-    # A walk that fails is an error, not "no delta files older than" a clean
-    # dry run would report (wv-8ea297).
-    if ! delta_list=$(set -o pipefail; find "$delta_root" -name '*.sql' | sort); then
-        echo -e "${RED}Error: could not list $delta_root; nothing compacted${NC}" >&2
-        return 1
-    fi
-
-    while IFS= read -r delta; do
-        [ -n "$delta" ] || continue
-        local delta_name delta_ts
-        delta_name="${delta##*/}"
-        delta_ts="${delta_name%%-*}"
-        if [[ "$delta_ts" =~ ^[0-9]+$ ]] && [ "$delta_ts" -lt "$cutoff" ]; then
-            if $dry_run; then
-                dry_list+=("$delta")
-            else
-                rm -f "$delta"
-                deleted=$(( deleted + 1 ))
-            fi
-        fi
-    done <<< "$delta_list"
-
-    if $dry_run; then
-        if [ "${#dry_list[@]}" -eq 0 ]; then
-            echo "Dry run: no delta files older than ${older_than}d."
-        else
-            echo "Dry run: would delete ${#dry_list[@]} delta file(s) older than ${older_than}d:"
-            printf '  %s\n' "${dry_list[@]}"
-        fi
-        return 0
-    fi
-
-    # Remove empty date subdirectories
-    find "$delta_root" -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
-
-    if [ "$deleted" -eq 0 ]; then
-        echo "No delta files older than ${older_than}d found."
-    else
-        echo -e "${GREEN}✓${NC} Compacted ${deleted} delta file(s) older than ${older_than}d."
-    fi
+    echo -e "${RED}Error: wv compact without --pre-cutover is retired; nothing was deleted.${NC}" >&2
+    echo "  It deleted deltas by filename age, with no proof they were durable (wv-00a3ba)." >&2
+    echo "  Use: wv compact --pre-cutover [--dry-run]" >&2
+    return 1
 }
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -4324,6 +4262,185 @@ _prune_tombstone_floor_seq() {
     echo "$floor"
 }
 
+# _wv_archive_rows DIR — every row of DIR/*.jsonl on stdout as compact JSON,
+# files by name (dated), rows in file order (wv-63bc5f). Each file is read on
+# its own: a file whose last row has no newline (an interrupted append) used to
+# reach jq through one cat with the next file's first row fused onto it, so one
+# torn row also corrupted an intact one. Every non-blank row must parse as a
+# JSON object. An unparseable row refuses: nothing on stdout, status 1, and
+# stderr names file:line, with the repair path for a torn final row. Callers
+# check the status; an unreadable archive is never read as an empty one. No
+# directory or no files: no rows, status 0.
+_wv_archive_rows() {
+    local dir="$1" tmp f where rc i _ar_files=() _ar_bad=() _ar_line=()
+    [ -d "$dir" ] || return 0
+    mapfile -t _ar_files < <(printf '%s\n' "$dir"/*.jsonl | LC_ALL=C sort)
+    tmp=$(mktemp) || return 1
+    for f in "${_ar_files[@]}"; do
+        [ -f "$f" ] || continue
+        # Line numbers are counted here, not taken from input_line_number, which
+        # counts newlines read and so is one short on a final row without one.
+        where=$(jq -nRc --arg f "$f" '
+            foreach inputs as $l (0; . + 1; [., $l])
+            | select(.[1] | length > 0) | .[0] as $n
+            | (.[1] | try fromjson catch null)
+            | if type == "object" then . else ("\($n)" | halt_error(3)) end' "$f" 2>&1 >>"$tmp")
+        rc=$?
+        if [ "$rc" -eq 3 ]; then
+            _ar_bad+=("$f"); _ar_line+=("$where")
+        elif [ "$rc" -ne 0 ]; then
+            echo -e "${RED}Error: could not read the archive file $f: $where${NC}" >&2
+            _ar_bad+=("$f"); _ar_line+=(0)
+        fi
+    done
+    if [ "${#_ar_bad[@]}" -eq 0 ]; then
+        cat -- "$tmp"; rc=$?
+        rm -f -- "$tmp"
+        return "$rc"
+    fi
+    local file line text id intact
+    for i in "${!_ar_bad[@]}"; do
+        file=${_ar_bad[$i]}; line=${_ar_line[$i]}
+        [ "$line" -gt 0 ] || continue
+        echo -e "${RED}Error: unparseable archive row at $file:$line; the archive was not read${NC}" >&2
+        text=$(sed -n "${line}p" -- "$file")
+        id=""
+        [[ "$text" =~ \"id\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] && id=${BASH_REMATCH[1]}
+        if [ -n "$(tail -c1 -- "$file")" ] && [ "$line" -eq "$(( $(wc -l < "$file") + 1 ))" ]; then
+            intact=0
+            [ -n "$id" ] && intact=$(jq -c --arg id "$id" 'select(.id == $id)' "$tmp" | grep -c .)
+            echo "  It is the file's final row and has no newline: an interrupted append (a torn row)${id:+ of $id}." >&2
+            if [ "$intact" -gt 0 ]; then
+                echo "  $id has $intact intact row(s) elsewhere in the archive. Back up the archive outside the repository, then drop the torn row:" >&2
+                echo "    tar -czf <backup outside the repository>.tar.gz -C $(dirname "$dir") archive" >&2
+                echo "    sed -i.bak '\$d' $file && rm $file.bak" >&2
+            else
+                echo "  ${id:-This node} has no intact row elsewhere in the archive: recover the row from git history (git log -p -- $file) or a backup before dropping it." >&2
+            fi
+        else
+            echo "  Repair the row from git history (git log -p -- $file) or a backup." >&2
+        fi
+    done
+    rm -f -- "$tmp"
+    return 1
+}
+
+# _wv_archive_latest DIR ID — the latest archive row for ID (files by name,
+# rows in file order, last wins), or nothing when no row has that id. Status 1
+# when the archive does not read (wv-63bc5f): a row that does not parse is not
+# "not in the archive".
+_wv_archive_latest() {
+    local tmp rc
+    tmp=$(mktemp) || return 1
+    if _wv_archive_rows "$1" > "$tmp"; then
+        jq -c --arg id "$2" 'select(.id == $id)' "$tmp" > "$tmp.sel"
+        rc=$?
+        [ "$rc" -eq 0 ] && tail -n 1 -- "$tmp.sel"
+    else
+        rc=1
+    fi
+    rm -f -- "$tmp" "$tmp.sel"
+    return "$rc"
+}
+
+# _wv_archive_append FILE — append the rows on stdin to archive FILE
+# (wv-63bc5f). A file whose last row has no newline gets one first, so an
+# appended row never fuses onto it.
+_wv_archive_append() {
+    local file="$1"
+    if [ -s "$file" ] && [ -n "$(tail -c1 -- "$file")" ]; then
+        printf '\n' >> "$file" || return 1
+    fi
+    cat >> "$file"
+}
+
+# _prune_compact_archive DRY_RUN BACKUP — wv prune --compact-archive
+# --backup=FILE (wv-9aba8b). Before the archive travelled, each prune appended
+# a copy of every node it removed, so a local archive held many rows per node
+# (one clone: 54,482 rows for 2,982 nodes). Keep the latest row per node, in
+# file-name then file order, written as one dated file, after saving the whole
+# archive as a tarball at BACKUP (required, outside the repository) and reading
+# it back. Rows from other clones arrive by git and merge by union.
+_prune_compact_archive() {
+    local dry_run="$1" backup="$2" archive_dir="$WEAVE_DIR/archive"
+    local files
+    files=$(printf '%s\n' "$archive_dir"/*.jsonl | LC_ALL=C sort)
+    if [ ! -d "$archive_dir" ] || [ ! -f "${files%%$'\n'*}" ]; then
+        echo "No archive at $archive_dir: nothing to compact."
+        return 0
+    fi
+    # Every row, read and checked file by file (wv-63bc5f). A row that does not
+    # parse refuses the dry run and the real run alike: a count taken from an
+    # unreadable archive used to print as 0.
+    local all rc
+    all=$(mktemp) || return 1
+    if ! _wv_archive_rows "$archive_dir" > "$all"; then
+        rm -f -- "$all"
+        echo -e "${RED}Error: could not read the archive; nothing compacted${NC}" >&2
+        return 1
+    fi
+    _prune_compact_archive_rows "$dry_run" "$backup" "$archive_dir" "$files" "$all"
+    rc=$?
+    rm -f -- "$all"
+    return "$rc"
+}
+
+# _prune_compact_archive_rows DRY_RUN BACKUP ARCHIVE_DIR FILES ALL — the rest
+# of _prune_compact_archive, over ALL, the archive's rows as _wv_archive_rows
+# read them; FILES are the archive files it replaces.
+_prune_compact_archive_rows() {
+    local dry_run="$1" backup="$2" archive_dir="$3" files="$4" all="$5"
+    local rows ids nodes
+    rows=$(grep -c . "$all")
+    ids=$(jq -r '.id' "$all") || {
+        echo -e "${RED}Error: could not read the node ids in the archive; nothing compacted${NC}" >&2; return 1; }
+    nodes=$(sort -u <<< "$ids" | grep -c .)
+    if [ "$dry_run" = true ]; then
+        echo "Would compact $(printf '%s\n' "$files" | grep -c .) archive file(s), $rows row(s), to $nodes row(s): the latest per node."
+        return 0
+    fi
+    if [ -z "$backup" ]; then
+        echo -e "${RED}Error: --compact-archive needs --backup=FILE (a .tar.gz outside the repository): the older rows exist only in this archive.${NC}" >&2
+        return 1
+    fi
+    local repo_root backup_abs
+    repo_root=$(cd "$WEAVE_DIR/.." && pwd -P)
+    backup_abs="$(cd "$(dirname "$backup")" 2>/dev/null && pwd -P)/$(basename "$backup")" || {
+        echo -e "${RED}Error: the directory of --backup=$backup does not exist${NC}" >&2; return 1; }
+    case "$backup_abs" in "$repo_root"/*)
+        echo -e "${RED}Error: --backup must be outside the repository ($repo_root)${NC}" >&2; return 1 ;;
+    esac
+    [ ! -e "$backup_abs" ] || { echo -e "${RED}Error: $backup_abs exists; name a new file${NC}" >&2; return 1; }
+    if ! tar -czf "$backup_abs" -C "$WEAVE_DIR" archive || ! tar -tzf "$backup_abs" >/dev/null; then
+        echo -e "${RED}Error: could not write or read back the backup $backup_abs; archive unchanged${NC}" >&2
+        rm -f "$backup_abs"
+        return 1
+    fi
+    local out tmp
+    out="$archive_dir/$(date +%Y-%m-%d).jsonl"
+    tmp=$(mktemp "$archive_dir/.compact.XXXXXX") || return 1
+    # The last row seen per id wins; output in first-seen order, one per node.
+    if ! jq -c -n '
+            reduce inputs as $r ({order: [], row: {}};
+                (if .row[$r.id] == null then .order += [$r.id] else . end) | .row[$r.id] = $r)
+            | .order[] as $id | .row[$id]' "$all" > "$tmp"; then
+        rm -f "$tmp"
+        echo -e "${RED}Error: could not compact the archive; it is unchanged (backup at $backup_abs)${NC}" >&2
+        return 1
+    fi
+    local kept
+    kept=$(grep -c . "$tmp")
+    if [ "$kept" != "$nodes" ]; then
+        rm -f "$tmp"
+        echo -e "${RED}Error: compaction kept $kept rows for $nodes nodes; archive unchanged (backup at $backup_abs)${NC}" >&2
+        return 1
+    fi
+    # shellcheck disable=SC2086
+    rm -f -- $files && mv "$tmp" "$out" && chmod 0644 "$out" || {
+        echo -e "${RED}Error: could not replace the archive files; restore from $backup_abs${NC}" >&2; return 1; }
+    echo -e "${GREEN}✓${NC} Compacted the archive: $rows row(s) in $(printf '%s\n' "$files" | grep -c .) file(s) -> $kept row(s), one per node, in $out (backup: $backup_abs)"
+}
+
 # _prune_compact_tombstones DRY_RUN — wv prune --compact-tombstones (prune
 # policy P3, wv-3937eb; templates/procedures/prune-policy.md). A tombstone is
 # compacted only when every rostered clone's watermark is above its lineage
@@ -4395,6 +4512,7 @@ cmd_prune() {
     local dry_run=false
     local orphans_only=false
     local compact=false
+    local compact_archive=false backup=""
 
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -4402,12 +4520,20 @@ cmd_prune() {
             --dry-run) dry_run=true ;;
             --orphans-only) orphans_only=true ;;
             --compact-tombstones) compact=true ;;
+            --compact-archive) compact_archive=true ;;
+            --backup=*) backup="${1#*=}" ;;
+            # An unknown flag used to be dropped, so a typo ran an ordinary prune.
+            *) _wv_reject_arg prune "$1"; return 1 ;;
         esac
         shift
     done
     wv_require_graph || return 1
     if [ "$compact" = true ]; then
         _prune_compact_tombstones "$dry_run"
+        return $?
+    fi
+    if [ "$compact_archive" = true ]; then
+        _prune_compact_archive "$dry_run" "$backup"
         return $?
     fi
 
@@ -4559,16 +4685,69 @@ cmd_prune() {
         return 0
     fi
 
-    # Export to archive, but not from a DB foreign to WEAVE_DIR: its rows are not
-    # this repository's graph (wv-5d5ef2, wv-7ab3cd, as in cmd_delete).
+    # The archive is the cold tier: a pruned node is evicted, not deleted, so its
+    # row must be in .weave/archive/ before its tombstone is written (wv-9aba8b).
+    # A DB foreign to WEAVE_DIR is not this repository's graph (wv-5d5ef2,
+    # wv-7ab3cd): prune refuses there. It used to skip the archive and still
+    # tombstone the nodes and print an archive path it never wrote (wv-056f86).
+    if _wv_db_foreign_to_weave_dir; then
+        echo -e "${RED}Error: WV_DB is overridden without WEAVE_DIR, so this database is not this repository's graph; prune needs both to archive what it removes. Nothing pruned.${NC}" >&2
+        return 1
+    fi
     local ids
     ids=$(echo "$candidates" | cut -d'|' -f1 | while read -r _id; do printf '%s,' "$(sql_escape "$_id")"; done | sed 's/,$//')
-    if ! _wv_db_foreign_to_weave_dir; then
-        mkdir -p "$archive_dir"
-        # Append only rows today's archive does not already hold.
-        db_query_json "SELECT * FROM nodes WHERE id IN ('${ids//,/\',\'}')" \
-            | jq -c --slurpfile have <(jq -c '.id' "$archive_file" 2>/dev/null | jq -s '.' 2>/dev/null || echo '[]') \
-                '($have[0] // []) as $h | .[] | select(.id as $i | $h | index($i) | not)' >> "$archive_file"
+    local id_list="'${ids//,/\',\'}'"
+    mkdir -p "$archive_dir" || { echo -e "${RED}Error: cannot create $archive_dir; nothing pruned${NC}" >&2; return 1; }
+    # One row per node, with its incident edges (unarchive --with-edges restores
+    # them). A row identical to one any archive file already holds is not
+    # appended again: the archive is committed and travels, so it holds the
+    # latest row per node, not one copy per prune (wv-9aba8b).
+    local _arch_nodes _arch_edges _arch_rows
+    if ! _arch_nodes=$(db_query_json "SELECT * FROM nodes WHERE id IN ($id_list)") \
+        || ! _arch_edges=$(db_query_json "SELECT * FROM edges WHERE source IN ($id_list) OR target IN ($id_list)"); then
+        echo -e "${RED}Error: could not read the rows to archive; nothing pruned${NC}" >&2
+        return 1
+    fi
+    # The archive and the edges reach jq as files, never as one argument: the
+    # archive grows without bound (wv-a05dcd). An archive with a row that does
+    # not parse refuses the prune (wv-63bc5f): read as empty, it hid every row
+    # already there, and an append onto a torn row would fuse with it.
+    local _arch_have
+    _arch_have=$(mktemp) || return 1
+    if ! _wv_archive_rows "$archive_dir" > "$_arch_have"; then
+        rm -f -- "$_arch_have"
+        echo -e "${RED}Error: could not read the archive; nothing pruned${NC}" >&2
+        return 1
+    fi
+    if ! _arch_rows=$(jq -c \
+            --slurpfile edges <(printf '%s\n' "${_arch_edges:-[]}") \
+            --slurpfile have <(jq -c 'del(.edges)' "$_arch_have") '
+            .[] | . as $n
+            | select(any($have[]; . == $n) | not)
+            | . + {edges: [($edges[0] // [])[] | select(.source == $n.id or .target == $n.id)]}' <<< "${_arch_nodes:-[]}"); then
+        rm -f -- "$_arch_have"
+        echo -e "${RED}Error: could not build the archive rows; nothing pruned${NC}" >&2
+        return 1
+    fi
+    rm -f -- "$_arch_have"
+    if [ -n "$_arch_rows" ] && ! printf '%s\n' "$_arch_rows" | _wv_archive_append "$archive_file"; then
+        echo -e "${RED}Error: could not write $archive_file; nothing pruned${NC}" >&2
+        return 1
+    fi
+    # No tombstone without a cold-tier row (wv-9aba8b): every candidate must be in
+    # the archive now, whether written here or already there.
+    local _arch_missing _arch_ids
+    _arch_have=$(mktemp) || return 1
+    if ! _wv_archive_rows "$archive_dir" > "$_arch_have" || ! _arch_ids=$(jq -r '.id' "$_arch_have"); then
+        rm -f -- "$_arch_have"
+        echo -e "${RED}Error: could not read the archive back after writing it; nothing pruned${NC}" >&2
+        return 1
+    fi
+    rm -f -- "$_arch_have"
+    _arch_missing=$(sort -u <<< "$_arch_ids" | comm -13 - <(echo "$candidates" | cut -d'|' -f1 | sort -u))
+    if [ -n "$_arch_missing" ]; then
+        echo -e "${RED}Error: not in the archive after writing it, so not pruned: $(printf '%s' "$_arch_missing" | paste -sd' ' -)${NC}" >&2
+        return 1
     fi
 
     # Collect nodes affected by edge deletion for cache invalidation
@@ -4810,11 +4989,16 @@ cmd_unarchive() {
         return 1
     fi
 
-    # Search all archive files newest-first, take the latest record for this ID
+    # The latest record for this id across every archive file: files by name
+    # (dated), rows in file order, the last match wins. Matched on the id field,
+    # never by grepping the line, which an edge or a text naming the id would
+    # also match (wv-9aba8b). Read file by file; a row that does not parse
+    # refuses, naming file:line, rather than reading as "not found" (wv-63bc5f).
     local record
-    record=$(ls -r "$archive_dir"/*.jsonl 2>/dev/null | while read -r f; do
-        grep "\"id\":\"$node_id\"" "$f" 2>/dev/null | tail -1 && break
-    done)
+    if ! record=$(_wv_archive_latest "$archive_dir" "$node_id"); then
+        echo -e "${RED}Error: could not read the archive; nothing restored${NC}" >&2
+        return 1
+    fi
 
     if [ -z "$record" ]; then
         echo -e "${RED}Error: node $node_id not found in archive${NC}" >&2
@@ -4887,9 +5071,35 @@ cmd_unarchive() {
     echo -e "${GREEN}✓${NC} Restored: $node_id — $r_text"
 
     if [ "$with_edges" = true ]; then
-        # edges are NOT stored in the archive (archive only stores nodes)
-        # this flag is reserved for future use when edge data is available
-        echo -e "  ${DIM}Note: --with-edges has no effect — edge data is not stored in the archive${NC}" >&2
+        # Prune archives each node with its incident edges (wv-9aba8b). Restore
+        # those whose other endpoint is live now and that the graph does not
+        # already hold, and clear their tombstones as for the node.
+        local _ue_restored=0 _ue_skipped=0 _ue_row _ue_src _ue_tgt _ue_type _ue_w _ue_ctx _ue_ca _ue_other
+        while IFS= read -r _ue_row; do
+            [ -n "$_ue_row" ] || continue
+            _ue_src=$(jq -r '.source' <<< "$_ue_row"); _ue_tgt=$(jq -r '.target' <<< "$_ue_row")
+            _ue_type=$(jq -r '.type' <<< "$_ue_row")
+            _ue_other=$_ue_tgt; [ "$_ue_src" = "$node_id" ] || _ue_other=$_ue_src
+            if [ -z "$(db_query "SELECT 1 FROM nodes WHERE id='$(sql_escape "$_ue_other")';" 2>/dev/null)" ]; then
+                _ue_skipped=$((_ue_skipped + 1)); continue
+            fi
+            _ue_w=$(jq -r 'if .weight == null then "NULL" else (.weight | tonumber | tostring) end' <<< "$_ue_row") || _ue_w=NULL
+            if [ "$(jq -r '.context == null' <<< "$_ue_row")" = true ]; then
+                _ue_ctx=NULL
+            else
+                _ue_ctx="'$(sql_escape "$(jq -r '.context | if type == "string" then . else tojson end' <<< "$_ue_row")")'"
+            fi
+            _ue_ca=$(jq -r '.created_at // empty' <<< "$_ue_row")
+            if ! db_query "INSERT OR IGNORE INTO edges (source, target, type, weight, context, created_at)
+                VALUES ('$(sql_escape "$_ue_src")', '$(sql_escape "$_ue_tgt")', '$(sql_escape "$_ue_type")',
+                        $_ue_w, $_ue_ctx, $([ -n "$_ue_ca" ] && echo "'$(sql_escape "$_ue_ca")'" || echo CURRENT_TIMESTAMP));
+                DELETE FROM tombstones WHERE kind='edge' AND id='$(sql_escape "$_ue_src:$_ue_tgt:$_ue_type")';" 2>/dev/null; then
+                echo -e "${RED}Error: restored $node_id but could not restore edge $_ue_src -[$_ue_type]-> $_ue_tgt${NC}" >&2
+                return 1
+            fi
+            _ue_restored=$((_ue_restored + 1))
+        done < <(jq -c '.edges // [] | .[]' <<< "$record")
+        echo -e "  ${DIM}Edges: $_ue_restored restored, $_ue_skipped skipped (other endpoint not in the graph)${NC}"
     fi
 
     echo -e "  ${DIM}Status: $r_status${NC}"
@@ -5333,7 +5543,7 @@ _refs_link() {
 
     # Collect affected nodes for cache invalidation (use temp file to escape subshell)
     local cache_nodes_file
-    cache_nodes_file=$(mktemp)
+    cache_nodes_file=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     echo "$from_node" > "$cache_nodes_file"
 
     echo -e "$_refs_data" | while IFS='|' read -r num ref cmd ref_type confidence; do
@@ -5583,7 +5793,7 @@ cmd_batch() {
         return 1
     fi
 
-    db_ensure
+    wv_require_graph || return 1
 
     local total=0
     local success=0
@@ -5696,7 +5906,7 @@ cmd_import() {
     fi
     wv_credential_refuse_file "wv import $file" "$file" || return 1  # wv-320587
     
-    db_ensure
+    wv_require_graph || return 1
     
     local imported=0
     local skipped=0
@@ -5932,7 +6142,7 @@ cmd_search() {
         # Custom WV_DB overrides may point at a minimal or foreign SQLite file.
         # Skip graph migrations in that case so code search stays read-only.
         if [ -z "$WV_DB_CUSTOM" ]; then
-            db_ensure
+            wv_require_graph || return 1
         fi
         WV_HOT_ZONE="${WV_HOT_ZONE:-}" _wv_search_python "$query" \
             --db="${WV_DB}" --limit="$limit" "${extra_args[@]+"${extra_args[@]}"}"
@@ -6126,7 +6336,7 @@ cmd_reindex() {
         shift
     done
     
-    db_ensure
+    wv_require_graph || return 1
     
     echo "Rebuilding full-text search index..."
     
@@ -7035,7 +7245,7 @@ cmd_plan() {
         return 1
     fi
 
-    db_ensure
+    wv_require_graph || return 1
 
     # Parse markdown into arrays
     _plan_parse_markdown "$file" "$sprint"
@@ -7166,7 +7376,7 @@ EOF
         return 1
     fi
 
-    db_ensure
+    wv_require_graph || return 1
 
     _resolve_id_by_gh() {
         local gh_num="$1"

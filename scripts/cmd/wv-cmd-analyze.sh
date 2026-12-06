@@ -18,10 +18,11 @@ cmd_analyze() {
     local sub="${1:-help}"
     shift || true
     case "$sub" in
-        sessions) cmd_analyze_sessions "$@" ;;
-        suites)   cmd_analyze_suites "$@" ;;
-        gates)    cmd_analyze_gates "$@" ;;
+        sessions) _analyze_route cmd_analyze_sessions "$@" ;;
+        suites)   _analyze_route cmd_analyze_suites "$@" ;;
+        gates)    _analyze_route cmd_analyze_gates "$@" ;;
         checkpoints) cmd_analyze_checkpoints "$@" ;;
+        outcomes) cmd_analyze_outcomes "$@" ;;
         help|--help|-h)
             echo "Usage: wv analyze <subcommand> [options]"
             echo ""
@@ -32,6 +33,10 @@ cmd_analyze() {
             echo "  gates                   Per-gate wall time by phase (p50/p90), estimate error"
             echo "                          Defaults to current repo; use --all to see all repos"
             echo "  checkpoints             Measure auto-checkpoint overlap with recorded wv calls"
+            echo "  outcomes                Per-command outcome classes of recorded wv calls, Wilson 95%"
+            echo "                          [--log=PATH] [--since=T] [--until=T] [--source=a,b] [--freeze=DIR]"
+            echo ""
+            echo "sessions, suites and gates take --by=harness|model: one report per value."
             ;;
         *)
             echo "wv analyze: unknown subcommand: $sub" >&2
@@ -39,6 +44,210 @@ cmd_analyze() {
             return 1
             ;;
     esac
+}
+
+# cmd_analyze_outcomes — outcome classes of recorded wv calls (wv-9c3fdd).
+#
+# Reads the call log and its rotated generation (<log>.1), keeps rows in the
+# window, and reports per command: calls, non-zero exits, and the share of
+# non-zero exits in each outcome class, each with a Wilson 95% interval. Rows
+# written before outcome recording carry no class and are counted as legacy,
+# never as unclassified. Sources test and sync are excluded unless --source
+# names them. Always prints counts and denominators. Refuses (exit 1) when the
+# log is missing or unreadable, never reporting zero rows instead, and when
+# malformed rows exceed 0.1% of the rows read; the refusal still reports both
+# counts. --freeze=DIR writes the selected rows and a manifest (sha256 of the
+# rows and inputs, window, exclusions, catalog identities seen) to a new
+# directory, so a baseline outlives log rotation. A bare date is UTC midnight.
+cmd_analyze_outcomes() {
+    local log since="" until="" sources="" freeze="" a
+    log=$(_analyze_call_log_path)
+    for a in "$@"; do
+        case "$a" in
+            --log=*) log="${a#--log=}" ;;
+            --since=*) since="${a#--since=}" ;;
+            --until=*) until="${a#--until=}" ;;
+            --source=*) sources="${a#--source=}" ;;
+            --freeze=*) freeze="${a#--freeze=}" ;;
+            --json) ;;
+            *) echo "wv analyze outcomes: unknown option: $a" >&2; return 1 ;;
+        esac
+    done
+    python3 - "$log" "$since" "$until" "$sources" "$freeze" <<'PYEOF'
+import datetime, hashlib, json, math, os, sys
+
+log, since_arg, until_arg, sources_arg, freeze = sys.argv[1:6]
+MALFORMED_MAX = 0.001
+CLASSES = ("usage", "not_found", "policy", "transient", "internal", "unclassified")
+
+
+def refuse(payload):
+    print(json.dumps(payload, sort_keys=True))
+    sys.exit(1)
+
+
+def instant(text, name):
+    if not text:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    try:
+        if len(text) == 10:
+            text += "T00:00:00Z"
+        return datetime.datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        refuse({"error": "bad_time", "option": name, "value": text})
+
+
+def wilson(k, n, z=1.959964):
+    if n == 0:
+        return None
+    p = k / n
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return [round(max(0.0, c - h), 4), round(min(1.0, c + h), 4)]
+
+
+def share(k, n):
+    return {"count": k, "of": n, "rate": round(k / n, 4) if n else None, "wilson95": wilson(k, n)}
+
+
+if not os.path.isfile(log) or not os.access(log, os.R_OK):
+    refuse({"error": "input_unreadable", "path": log})
+inputs = [p for p in (log + ".1", log) if os.path.isfile(p)]
+since, until = instant(since_arg, "--since"), instant(until_arg, "--until")
+wanted = set(sources_arg.split(",")) if sources_arg else None
+counts = {"rows_read": 0, "malformed": 0, "event_rows": 0, "outside_window": 0, "excluded_source": {},
+          "window_rows": 0, "window_malformed": 0}
+digests, selected, catalogs = [], [], set()
+
+
+def in_window(ts):
+    return (since is None or ts >= since) and (until is None or ts < until)
+
+
+# A malformed row has no usable timestamp, so it is placed at the last
+# well-formed row before it (the log is appended in time order); one before
+# any such row waits for the first. The guard then judges only the window.
+last_ts, pending = None, 0
+for path in inputs:
+    h = hashlib.sha256()
+    try:
+        fh = open(path, "rb")
+    except OSError as exc:
+        refuse({"error": "input_unreadable", "path": path, "detail": str(exc)})
+    with fh:
+        for raw in fh:
+            h.update(raw)
+            if not raw.strip():
+                continue
+            counts["rows_read"] += 1
+            try:
+                row = json.loads(raw)
+            except ValueError:
+                row = None
+            ts = row.get("ts") if isinstance(row, dict) else None
+            if isinstance(row, dict) and isinstance(row.get("event"), str) and "exit_status" not in row:
+                counts["event_rows"] += 1  # e.g. wv work's reopen_done_node: not a call
+                continue
+            if isinstance(row, dict) and isinstance(ts, (int, float)) and isinstance(row.get("cmd"), str) \
+                    and "exit_status" not in row:
+                # A well-formed call row from a writer that records no exit
+                # status (source wvclient writes such rows into this log): its
+                # outcome is unknowable, which is not corruption.
+                counts["no_exit_status"] = counts.get("no_exit_status", 0) + 1
+                last_ts = ts
+                continue
+            if not (isinstance(ts, (int, float)) and isinstance(row.get("cmd"), str)
+                    and isinstance(row.get("exit_status"), int)):
+                counts["malformed"] += 1
+                if last_ts is None:
+                    pending += 1
+                elif in_window(last_ts):
+                    counts["window_rows"] += 1
+                    counts["window_malformed"] += 1
+                continue
+            last_ts = ts
+            if pending and in_window(ts):
+                counts["window_rows"] += pending
+                counts["window_malformed"] += pending
+            pending = 0
+            if not in_window(ts):
+                counts["outside_window"] += 1
+                continue
+            counts["window_rows"] += 1
+            src = row.get("source", "unknown")
+            if (src not in wanted) if wanted else (src in ("test", "sync")):
+                counts["excluded_source"][src] = counts["excluded_source"].get(src, 0) + 1
+                continue
+            selected.append(raw)
+            if "error_catalog" in row:
+                catalogs.add(row["error_catalog"])
+    digests.append({"path": path, "sha256": h.hexdigest()})
+
+if pending:  # malformed rows with no well-formed row after them either
+    counts["window_rows"] += pending
+    counts["window_malformed"] += pending
+w_rows, w_bad = counts["window_rows"], counts["window_malformed"]
+counts["window_malformed_rate"] = round(w_bad / w_rows, 6) if w_rows else 0.0
+head = {"inputs": digests, "window": {"since": since, "until": until},
+        "sources": sorted(wanted) if wanted else "all but test,sync", **counts,
+        "malformed_threshold": MALFORMED_MAX, "error_catalogs": sorted(catalogs)}
+if w_rows and w_bad / w_rows > MALFORMED_MAX:
+    refuse({"refused": "malformed_rows_above_threshold", **head})
+
+commands = {}
+for raw in selected:
+    row = json.loads(raw)
+    c = commands.setdefault(row["cmd"], {"calls": 0, "nonzero": 0, "legacy_calls": 0, "legacy_nonzero": 0,
+                                          "classified_nonzero": 0, "classes": {k: 0 for k in CLASSES},
+                                          "reasons": {}, "unknown_reasons": {}})
+    c["calls"] += 1
+    failed = row["exit_status"] != 0
+    c["nonzero"] += failed
+    if "outcome_class" not in row:
+        c["legacy_calls"] += 1
+        c["legacy_nonzero"] += failed
+        continue
+    if not failed:
+        continue
+    cls = row["outcome_class"] if row["outcome_class"] in CLASSES else "unclassified"
+    c["classified_nonzero"] += 1
+    c["classes"][cls] += 1
+    reason = row.get("reason")
+    if reason:
+        c["reasons"][reason] = c["reasons"].get(reason, 0) + 1
+        if cls == "unclassified":
+            c["unknown_reasons"][reason] = c["unknown_reasons"].get(reason, 0) + 1
+
+report = {}
+for cmd, c in sorted(commands.items()):
+    n = c["classified_nonzero"]
+    report[cmd] = {"calls": c["calls"], "nonzero": share(c["nonzero"], c["calls"]),
+                   "legacy_calls": c["legacy_calls"], "legacy_nonzero": c["legacy_nonzero"],
+                   "classified_nonzero": n,
+                   "classes": {k: share(v, n) for k, v in c["classes"].items()},
+                   "reasons": c["reasons"], "unknown_reasons": c["unknown_reasons"]}
+
+if freeze:
+    if os.path.exists(freeze) and os.listdir(freeze):
+        refuse({"error": "freeze_target_not_empty", "path": freeze})
+    os.makedirs(freeze, exist_ok=True)
+    body = b"".join(r if r.endswith(b"\n") else r + b"\n" for r in selected)
+    with open(os.path.join(freeze, "rows.jsonl"), "wb") as out:
+        out.write(body)
+    manifest = {**head, "rows": len(selected), "rows_sha256": hashlib.sha256(body).hexdigest(),
+                "frozen_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    with open(os.path.join(freeze, "manifest.json"), "w") as out:
+        json.dump(manifest, out, indent=2, sort_keys=True)
+        out.write("\n")
+    head["frozen"] = {"path": freeze, "rows_sha256": manifest["rows_sha256"]}
+
+print(json.dumps({**head, "rows_selected": len(selected), "commands": report}, sort_keys=True))
+PYEOF
 }
 
 cmd_analyze_checkpoints() {
@@ -51,13 +260,139 @@ cmd_analyze_checkpoints() {
     python3 "$analyzer" "$@"
 }
 
+# _analyze_by <field> <want_json> <report> <flag=log>... -- <args>...
+# Run <report> once per value of <field> (harness or model, wv-e83476), each time
+# on copies of its logs holding only that value's rows, passed back through the
+# report's own log flags (--log=, --gate-log=). The report itself is unchanged,
+# so every key it compares literally (a gate phase, a command) stays as it was.
+# A row without the field reads unrecorded, never unknown: the field was not yet
+# written, which is not a recorded unknown. Rows are read one line at a time
+# (fromjson?), so a corrupt line is skipped instead of ending the read
+# (wv-b02d52). JSON: {"by", "strata": [{"value", "rows", "report"}]}; rows
+# counts the first log's rows for that value.
+_analyze_by() {
+    local field="$1" want_json="$2" report="$3"; shift 3
+    case "$field" in
+        harness|model) ;;
+        *) echo "wv analyze: --by takes harness or model, not '$field'" >&2; return 1 ;;
+    esac
+    local -a logs=() args=() flags=()
+    while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do logs+=("$1"); shift; done
+    [ "$#" -gt 0 ] && shift
+    local a
+    for a in "$@"; do
+        case "$a" in --by=*|--log=*|--gate-log=*) ;; *) args+=("$a") ;; esac
+    done
+    local dir value rows n=0 rc=0
+    dir=$(mktemp -d "${TMPDIR:-/tmp}/wv-analyze-by.XXXXXX") || return 1
+    : > "$dir/strata.jsonl"
+    while IFS= read -r value; do
+        n=$((n + 1))
+        mapfile -t flags < <(_analyze_by_slice "$field" "$value" "$dir" "${logs[@]}")
+        rows=$(jq -s length "${flags[0]#*=}" 2>/dev/null) || rows=0
+        if [ -n "$want_json" ]; then
+            _analyze_by_stratum "$report" "$value" "$rows" "$dir" "${flags[@]}" -- "${args[@]}" || rc=1
+        else
+            printf '== %s: %s (%s rows) ==\n' "$field" "$value" "$rows"
+            "$report" "${flags[@]}" "${args[@]}" || rc=1
+            echo ""
+        fi
+    done < <(_analyze_by_values "$field" "${logs[@]}")
+    if [ -n "$want_json" ]; then
+        jq -cs --arg by "$field" '{by: $by, strata: .}' "$dir/strata.jsonl" || rc=1
+    elif [ "$n" -eq 0 ]; then
+        echo "No rows to group by $field."
+    fi
+    rm -rf "$dir"
+    return "$rc"
+}
+
+# _analyze_route <report> <args>... — the report itself, or, with --by=<field>,
+# the report once per value through _analyze_by. --by is read here, so no report
+# parses it and each report's own options and complexity stay as they were.
+_analyze_route() {
+    local report="$1" a by="" want_json=""; shift
+    for a in "$@"; do
+        case "$a" in --by=*) by="${a#--by=}" ;; --json) want_json=1 ;; esac
+    done
+    [ -n "$by" ] || { "$report" "$@"; return $?; }
+    case " $* " in *" --trace-eval "*) echo "wv analyze: --by applies to --call-stats, not --trace-eval" >&2; return 1 ;; esac
+    case "$(wv_resolve_mode)" in discover|bootstrap) want_json=1 ;; esac
+    local -a logs=()
+    mapfile -t logs < <(_analyze_log_flags "$report" "$@")
+    _analyze_by "$by" "$want_json" "$report" "${logs[@]}" -- "$@"
+}
+
+# _analyze_log_flags <report> <args>... — the report's log flags, one per line,
+# from the paths the report itself would read, or the --log=/--gate-log= given.
+# The gate log comes first, so a gates stratum counts its gates.
+_analyze_log_flags() {
+    local report="$1" a log="" gate=""; shift
+    case "$report" in
+        cmd_analyze_sessions) log=$(_analyze_call_log_path) ;;
+        cmd_analyze_suites)   log=$(_suite_log_path) ;;
+        cmd_analyze_gates)    log=$(_suite_log_path); gate=$(_gate_log_path) ;;
+    esac
+    for a in "$@"; do
+        case "$a" in --log=*) log="${a#--log=}" ;; --gate-log=*) gate="${a#--gate-log=}" ;; esac
+    done
+    [ -z "$gate" ] || printf -- '--gate-log=%s\n' "$gate"
+    printf -- '--log=%s\n' "$log"
+}
+
+# _analyze_call_log_path — the call log wv analyze sessions reads.
+_analyze_call_log_path() {
+    echo "${WV_CALL_LOG:-${WV_CALL_LOG_DEFAULT:-${HOME}/.local/share/weave/wv_calls.jsonl}}"
+}
+
+# _analyze_by_values <field> <flag=log>... — each value of <field> in the logs,
+# sorted and distinct; a row without it reads unrecorded.
+_analyze_by_values() {
+    local field="$1" entry path; shift
+    for entry in "$@"; do
+        path="${entry#*=}"
+        [ -f "$path" ] || continue
+        jq -rR --arg f "$field" 'fromjson? | objects | (.[$f] // "unrecorded") | tostring' "$path" 2>/dev/null
+    done | LC_ALL=C sort -u
+}
+
+# _analyze_by_slice <field> <value> <dir> <flag=log>... — copy each log's rows
+# for one value into <dir> and print the flags that point the report at them.
+_analyze_by_slice() {
+    local field="$1" value="$2" dir="$3" entry path i=0; shift 3
+    for entry in "$@"; do
+        i=$((i + 1)); path="${entry#*=}"
+        : > "$dir/$i.jsonl"
+        [ ! -f "$path" ] || jq -cR --arg f "$field" --arg v "$value" \
+            'fromjson? | objects | select(((.[$f] // "unrecorded") | tostring) == $v)' \
+            "$path" > "$dir/$i.jsonl" 2>/dev/null
+        printf '%s=%s\n' "${entry%%=*}" "$dir/$i.jsonl"
+    done
+}
+
+# _analyze_by_stratum <report> <value> <rows> <dir> <flag>... -- <args>... —
+# run the JSON report for one value and append it to <dir>/strata.jsonl. The
+# report travels through a file, never argv (test-argjson-payload, wv-200d36),
+# and a report that is not exactly one JSON document fails the stratum.
+_analyze_by_stratum() {
+    local report="$1" value="$2" rows="$3" dir="$4"; shift 4
+    local -a flags=()
+    while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do flags+=("$1"); shift; done
+    [ "$#" -gt 0 ] && shift
+    case "$rows" in ''|*[!0-9]*) rows=0 ;; esac
+    "$report" "${flags[@]}" "$@" --json > "$dir/report.json" || return 1
+    jq -cn --arg v "$value" --argjson n "$rows" --slurpfile r "$dir/report.json" \
+        'if ($r | length) == 1 then {value: $v, rows: $n, report: $r[0]}
+         else error("the \($v) report is not one JSON document") end' >> "$dir/strata.jsonl"
+}
+
 cmd_analyze_sessions() {
     # Distinguish "instrumentation off" from "on but no calls yet". The reader
     # must not imply a default path the writer never populates (finding O1a):
     # logging only happens when WV_CALL_LOG is set (now disk-sourced from
     # config.env), or when --log= points the reader at an explicit file.
-    local default_log="${WV_CALL_LOG_DEFAULT:-${HOME}/.local/share/weave/wv_calls.jsonl}"
-    local log_path="${WV_CALL_LOG:-$default_log}"
+    local log_path
+    log_path=$(_analyze_call_log_path)
     local instrumentation_on=false
     [ -n "${WV_CALL_LOG:-}" ] && instrumentation_on=true
     local top_n=10
@@ -82,7 +417,7 @@ cmd_analyze_sessions() {
             --help|-h)
                 echo "Usage: wv analyze sessions --call-stats [--log=<path>] [--top=N] [--source=<src>]"
                 echo "                            [--since-days=N | --since=<date>] [--include-sync]"
-                echo "                            [--include-test] [--json]"
+                echo "                            [--include-test] [--by=harness|model] [--json]"
                 echo "       wv analyze sessions --trace-eval --log=<path> [--usage-log=<path>] --json"
                 echo ""
                 echo "  --log=<path>      JSONL call log (default: ~/.local/share/weave/wv_calls.jsonl)"
@@ -93,6 +428,7 @@ cmd_analyze_sessions() {
                 echo "  --include-sync    Count source=sync traffic (excluded by default: pipeline-internal"
                 echo "                    stdout that never enters agent context)"
                 echo "  --include-test    Count source=test traffic (excluded by default: suite-driven calls)"
+                echo "  --by=<field>      One report per harness or model (rows before 2026-11-28: unrecorded)"
                 echo "  --json            Force JSON output (default in discover/bootstrap mode)"
                 echo "  --trace-eval      Emit versioned observational trace measurements as JSON"
                 echo "  --usage-log=<path> Canonical host usage JSONL joined by trace/workflow/call ID"
@@ -393,7 +729,7 @@ cmd_analyze_gates() {
             --gate-log=*) gate_log="${arg#--gate-log=}" ;;
             --max-stall=*) max_stall="${arg#--max-stall=}" ;;
             --help|-h)
-                echo "Usage: wv analyze gates [--since=YYYY-MM-DD] [--all] [--json] [--log=<suite log>] [--gate-log=<gate log>] [--max-stall=<share>]"
+                echo "Usage: wv analyze gates [--since=YYYY-MM-DD] [--all] [--json] [--log=<suite log>] [--gate-log=<gate log>] [--max-stall=<share>] [--by=harness|model]"
                 echo ""
                 echo "  Per phase (pre-commit, post-commit, make): gates, failures, wall time"
                 echo "  p50/p90/max, suites per gate, and estimate error (actual / estimate)."
@@ -413,6 +749,8 @@ cmd_analyze_gates() {
                 echo "  --max-stall=<share> leaves out every gate whose CPU or IO share exceeds"
                 echo "  it (0-1), and its suite runs; gates without a pressure record are kept"
                 echo "  and counted as unmeasured."
+                echo "  --by=harness|model runs this report once per value, on the gate and"
+                echo "  suite rows recorded with it; rows before 2026-11-28 read unrecorded."
                 return 0
                 ;;
         esac
@@ -558,16 +896,24 @@ for phase, gs in sorted(by_phase.items()):
         **stall_stats(gs),
     })
 
-lane_paths = defaultdict(lambda: {"runs": 0, "reran": 0, "ms": 0})
+# reran counts lanes whose pool ran at least one suite, from the suite counts a
+# lane records since wv-e7456f. Older rows carry only a reuse mark (reused),
+# which said what was allowed, not what ran: they count as unlabelled.
+lane_paths = defaultdict(lambda: {"runs": 0, "reran": 0, "unlabelled": 0, "ms": 0})
 for g in gates:
     for lane in g.get("lanes") or []:
         if not isinstance(lane, dict) or num(lane.get("ms")) is None:
             continue
         lp = lane_paths[str(lane.get("path"))]
         lp["runs"] += 1
-        lp["reran"] += 0 if lane.get("reused") else 1
+        ran = num(lane.get("suites_ran"))
+        if ran is None:
+            lp["unlabelled"] += 1
+        elif ran > 0:
+            lp["reran"] += 1
         lp["ms"] += num(lane["ms"])
-costly_lanes = sorted(({"path": p, "runs": v["runs"], "reran": v["reran"], "total_s": secs(v["ms"]),
+costly_lanes = sorted(({"path": p, "runs": v["runs"], "reran": v["reran"], "unlabelled": v["unlabelled"],
+                        "total_s": secs(v["ms"]),
                         "mean_s": secs(v["ms"] / v["runs"])} for p, v in lane_paths.items()),
                       key=lambda x: x["total_s"] or 0, reverse=True)[:10]
 
@@ -613,6 +959,49 @@ provisioning = {
     "checkout": len(checkout_routes), "checkout_routes": checkout_routes,
     "gates_recorded": recorded, "gates_without_record": len(gates) - recorded,
 }
+# Reuse (L0 of the gate-tax proposal, wv-f8c0ae): what happened to each
+# selected suite, from the gate records that carry outcomes. A reuse candidate
+# is a suite reuse was tried for: reused, or ran after its frozen state said
+# stale, red, unknown or no_state. A suite that ran in checkout mode, or with
+# reuse off, was never a candidate; not_reused counts every reason a suite ran.
+# The interval is Wilson's at 95 %. selected_without_outcome counts suites a
+# record lists with no outcome: the ledger and the selection disagree there.
+def wilson(k, n, z=1.959964):
+    if n == 0:
+        return None, None
+    p = k / n
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return round(max(0.0, c - h), 3), round(min(1.0, c + h), 3)
+
+reuse = {}
+for p in sorted(by_phase):
+    with_o = [g for g in by_phase[p] if isinstance(g.get("outcomes"), dict) and g["outcomes"]]
+    if not with_o:
+        continue
+    counts, not_reused = defaultdict(int), defaultdict(int)
+    reused = cand = unaccounted = 0
+    for g in with_o:
+        o = g["outcomes"]
+        for v in o.values():
+            if not isinstance(v, dict):
+                continue
+            out, det = str(v.get("outcome", "")), str(v.get("detail", ""))
+            counts[out] += 1
+            if out == "reused":
+                reused += 1
+                cand += 1
+            elif out == "ran":
+                why = det.split(";", 1)[1] if ";" in det else ""
+                not_reused[why or "unrecorded"] += 1
+                if why in ("stale", "red", "unknown", "no_state"):
+                    cand += 1
+        unaccounted += sum(1 for s in (g.get("suites") or []) if s not in o)
+    lo, hi = wilson(reused, cand)
+    reuse[p] = {"gates": len(with_o), "outcomes": dict(counts), "reuse_candidates": cand, "reused": reused,
+                "hit_rate": round(reused / cand, 3) if cand else None, "hit_rate_low": lo, "hit_rate_high": hi,
+                "not_reused": dict(not_reused), "selected_without_outcome": unaccounted}
 # Cycle metric (wv-c60fbf): attempts until the first green gate. A series is
 # the run of gates of one phase on one sha (the parent for pre-commit, the
 # pushed tip for pre-push), closed by its first passing gate; a series never
@@ -675,7 +1064,7 @@ def cycles_for(phase_gates):
 cycles = {p: cycles_for(by_phase[p]) for p in ("pre-commit", "pre-push") if by_phase.get(p)}
 
 print(json.dumps({"phases": phases, "cycles": cycles, "estimate_misses": worst, "approximate_by_commit": approx,
-                  "provisioning": provisioning, "costly_lanes": costly_lanes, "stall_filter": stall_filter,
+                  "provisioning": provisioning, "reuse": reuse, "costly_lanes": costly_lanes, "stall_filter": stall_filter,
                   "gate_log": gate_log, "suite_log": suite_log,
                   "repo": repo_filter or "ALL", "since": since or None}))
 PYEOF
@@ -705,7 +1094,7 @@ PYEOF
                 ([.weeks[] | "\n    \(.week): \(.series) series, \(.multi_attempt) multi-gate, to green p50 \(.gate_to_green_p50_s)s p90 \(.gate_to_green_p90_s)s, refused \(.refused_wall_h)h"] | join(""))),
             "" else empty end),
         (if (.costly_lanes | length) > 0 then "Candidate lanes costing most (total over the window):",
-            (.costly_lanes[] | "  \(.path) \(.total_s)s over \(.runs) lanes, \(.reran) reran their suites"), "" else empty end),
+            (.costly_lanes[] | "  \(.path) \(.total_s)s over \(.runs) lanes, \(.reran) ran suites\(if (.unlabelled // 0) > 0 then ", \(.unlabelled) unlabelled (before wv-e7456f)" else "" end)"), "" else empty end),
         "Suites whose estimates miss worst (actual/estimate, p50):",
         (if (.estimate_misses | length) == 0 then "  none recorded yet"
          else (.estimate_misses[] | "  \(.suite) \(.ratio_p50)x over \(.runs) runs") end),
@@ -716,7 +1105,16 @@ PYEOF
         "Provisioning mode per route (newest gate record naming it):",
         (if .provisioning.gates_recorded == 0 then "  no gate record carries per-route modes yet"
          else "  \(.provisioning.routes) routes: \(.provisioning.frozen) frozen, \(.provisioning.checkout) in checkout mode (from \(.provisioning.gates_recorded) gate records)" end),
-        (.provisioning.checkout_routes[] | "    checkout: \(.)")'
+        (.provisioning.checkout_routes[] | "    checkout: \(.)"),
+        "",
+        "Suite outcomes and reuse (gate records carrying outcomes):",
+        (if (.reuse | length) == 0 then "  no gate record carries outcomes yet"
+         else (.reuse | to_entries[] | .key as $p | .value |
+            "  \($p): \(.gates) gates; " + ([.outcomes | to_entries[] | "\(.key) \(.value)"] | join(", ")) +
+            "\n    reuse: \(.reused) of \(.reuse_candidates) candidates" +
+            (if .hit_rate != null then " (\(.hit_rate * 100 | floor)%, 95% interval \(.hit_rate_low * 100 | floor)-\(.hit_rate_high * 100 | floor)%)" else "" end) +
+            (if (.not_reused | length) > 0 then "; ran because " + ([.not_reused | to_entries[] | "\(.key) \(.value)"] | join(", ")) else "" end) +
+            (if .selected_without_outcome > 0 then "\n    \(.selected_without_outcome) selected suite(s) have no outcome" else "" end)) end)'
 }
 
 # cmd_analyze_suites — report over the durable suite-run history (LL2/LL3).
@@ -744,11 +1142,12 @@ cmd_analyze_suites() {
             --all)      all_repos=1 ;;
             --repo=*)   cur_repo=$(basename "${arg#--repo=}"); repo_named=1 ;;
             --help|-h)
-                echo "Usage: wv analyze suites [--log=<path>] [--repo=<path>] [--all] [--json]"
+                echo "Usage: wv analyze suites [--log=<path>] [--repo=<path>] [--all] [--by=harness|model] [--json]"
                 echo ""
                 echo "  --log=<path>   Suite history JSONL (default: ~/.local/share/weave/suite_runs.jsonl)"
                 echo "  --repo=<path>  Filter to a specific repo by name (default: current repo)"
                 echo "  --all          Show merged output across all repos"
+                echo "  --by=<field>   One report per harness or model (rows before 2026-11-28: unrecorded)"
                 echo "  --json         Force JSON output (default in discover/bootstrap mode)"
                 echo ""
                 echo "History is written automatically by the commit hooks (always on)."
@@ -766,7 +1165,6 @@ cmd_analyze_suites() {
     if [ "$mode" = "discover" ] || [ "$mode" = "bootstrap" ]; then
         want_json=1
     fi
-
     if [ ! -f "$log_path" ]; then
         if [ -n "$want_json" ]; then
             echo '{"suites":[],"total_runs":0,"message":"no suite history recorded yet","log_path":"'"$log_path"'","repo":"'"${repo_filter:-ALL}"'"}'

@@ -15,7 +15,7 @@
 
 cmd_guide() {
     local topic="" procedure=""
-    while [ $# -gt 0 ]; do
+    while [ "$#" -gt 0 ]; do
         case "$1" in
             --topic=*) topic="${1#*=}" ;;
             --procedure=*) procedure="${1#*=}" ;;
@@ -33,7 +33,7 @@ cmd_guide() {
         # A repository's own procedure replaces the package one of the same id
         # here (wv-fc71f0); wv-cmd-procedures.sh resolves it, and loads only
         # when the repository has one.
-        local procedure_file="${WV_CONFIG_DIR:-$HOME/.config/weave}/procedures/${procedure}.md"
+        local procedure_file="${WV_CONFIG_DIR:-"$HOME"/.config/weave}/procedures/${procedure}.md"
         if [ -n "${REPO_ROOT:-}" ] && [ -f "$REPO_ROOT/.weave/procedures/${procedure}.md" ]; then
             procedure_file=$(_wv_repo_procedure_file "$procedure") || return 1
         fi
@@ -294,7 +294,7 @@ Inspect current state any time:
 
 Global knobs live in ~/.config/weave/config.env, e.g.:
    WV_CALL_LOG="$HOME/.local/share/weave/wv_calls.jsonl"
-   # WV_DELTA_RETAIN_DAYS=14
+   # WV_SUITE_LOG="$HOME/.local/share/weave/suite_runs.jsonl"
 EOF
             ;;
         config)
@@ -304,7 +304,7 @@ Weave Config Model
 Two config layers:
 
   User-global (~/.config/weave/config.env)
-    Personal knobs — WV_CALL_LOG, WV_SUITE_LOG, WV_DELTA_RETAIN_DAYS, ...
+    Personal knobs — WV_CALL_LOG, WV_SUITE_LOG, ...
     Read from disk on EVERY invocation (CLI + hooks); survives reboot.
     Not committed to source control. Personal to this machine.
 
@@ -462,21 +462,21 @@ _help_delegate_topic() {
             cmd_enrich_topology --help
             ;;
         quality)
-            if [ $# -gt 0 ]; then
+            if [ "$#" -gt 0 ]; then
                 cmd_quality "$1" --help
             else
                 cmd_quality --help
             fi
             ;;
         findings)
-            if [ $# -gt 0 ]; then
+            if [ "$#" -gt 0 ]; then
                 cmd_findings "$1" --help
             else
                 cmd_findings --help
             fi
             ;;
         analyze)
-            if [ $# -gt 0 ]; then
+            if [ "$#" -gt 0 ]; then
                 cmd_analyze "$1" --help
             else
                 cmd_analyze --help
@@ -550,6 +550,9 @@ cmd_help_topic() {
         preflight)
             print_command_help "wv preflight <id>" "Return machine-readable blockers, contradictions, and readiness checks for a node."
             ;;
+        hold)
+            print_command_help "wv hold [status] [--json] | wv hold pin [--pid=<pid>] [--reason=<text>] [--json] | wv hold release [--json]" "Pin this checkout's HEAD for a long run, such as a pinned evidence run. While a pin holds, Weave makes no commit of its own here (auto-checkpoint, wv sync's sync-state commit, the SessionEnd and PreCompact checkpoints); graph writes still reach .weave/. pin records the holding process (--pid, default the caller) and holds until release or until that process exits, when it reads as stale and no longer holds. release removes the pin and runs wv sync, so the deferred commit lands; it fails if graph state is still uncommitted. status prints none, held (a hand-made weave-autocommit-hold file, which holds until removed by hand and which pin and release never replace), pin, or stale."
+            ;;
         recover)
             print_command_help "wv recover [--auto] [--json] [--session] [--reproject [--event=NAME]]" "Resume interrupted ship/sync/delete flows or inspect orphaned active work for the current session. --reproject: when the committed .weave/ snapshot lags the operations committed with it (a rebase or merge kept another copy's), rebuild it (wv load, wv sync) and commit graph state alone; deferred with the reason while a gate holds the checkout, WV_AUTO_CHECKPOINT=0, an autostash holds .weave/ changes or files outside graph state are staged. The post-rewrite and post-merge hooks run it."
             ;;
@@ -561,6 +564,9 @@ cmd_help_topic() {
             ;;
         ready)
             print_command_help "wv ready [--json | --json-v2] [--count] [--all] [--with-impact] [--findings] [--subtree=<id>] [--mode=bootstrap|discover|execute|full]" "List unblocked work. --with-impact ranks by blast radius (wv impact per node); --subtree=<id> scopes to a node's descendants; --findings includes the findings digest."
+            ;;
+        queue)
+            print_command_help "wv queue [--json-v2] [--explain=<id>] [--subtree=<id>] [--stream=<name>] [--actor=<id>] [--include=<disposition,...>] [--all]" "Show open work in an advisory order, read-only. Each open node gets one disposition (runnable, coordinate, reconcile, blocked, container, deferred) with the reasons that decide it; runnable work is ordered by the work-order policy contract, field by field. wv ready keeps the exact eligibility set and is unchanged by every option here. Selection: --subtree=<id> keeps a node and its implementers, --stream=<name> keeps nodes whose metadata.work_stream is <name> and counts the open nodes that declare none, --actor=<id> judges claims and approval roles for that actor instead of this session. A node that declares approval is blocked for every actor .weave/work-order.json does not list under approvers for that role, and one that declares environment is blocked until a provider reports each requirement available. Display (text only): runnable, coordinate and reconcile are shown, each to its bound; --include adds buckets, --all shows every bucket and row and changes no disposition. --explain=<id> prints every fact and derivation for one node. --json-v2 prints the weave.work-queue.v1 document every adapter renders."
             ;;
         list)
             print_command_help "wv list [--all] [--ids=<id,...>] [--limit=N] [--status=<status>] [--claimed-by=<agent-id>|current] [--json | --json-v2] [--mode=bootstrap|discover|execute|full]" "List nodes, excluding done by default. Output is capped at 50 rows (100 with --status=done); when the cap hides rows, a stderr footer gives the matching total and the --limit=N that shows them all. --all lifts the cap and includes done nodes. --ids=<id,...> lists exactly the named nodes (wv-xxxxxx ids, any status, uncapped), so a caller needing a few rows need not read them all. A capped list is not evidence a node is absent: check wv search \"<topic>\" before wv add. Use --claimed-by=current for nodes owned by this agent and --json-v2 for the lean parsed-metadata shape."
@@ -611,7 +617,7 @@ cmd_help_topic() {
             print_command_help "wv context [id] --json [--mode=bootstrap|discover|execute|full]" "Generate a JSON context pack for a node. If <id> is omitted, wv uses WV_ACTIVE."
             ;;
         impact)
-            print_command_help "wv impact <id>... [--files=path1,path2] [--direction=fwd|rev|both] [--depth=N] [--json] [--full] [--include-done] [--all] [--quality] | wv impact --suites --files=path1,path2 [--unmatched]" "Walk the dependency graph from one or more seed nodes. Reports impacted nodes by depth, risk_score/risk_factors, nodes unblocked when seeds complete, and affected test suites. --files=path1,path2 derives seeds from node_files attribution or touched_files metadata (unknown paths emit empty result). --include-done also allows done file owners to become seeds and includes done impacted nodes. --direction=both (default) follows blocks|implements|addresses edges in both directions; fwd=outward only; rev=inward only. --depth=N (default 3). --all removes the 50-node cap. --full adds resolves|references|supersedes|obsoletes to the traversed edge types. --json returns structured output. --suites --files= skips the graph and prints the test suites .weave/test-map.conf routes the files to, as a JSON array; --unmatched prints {suites, unmatched} instead, naming the files no route covers."
+            print_command_help "wv impact <id>... [--files=path1,path2] [--direction=fwd|rev|both] [--depth=N] [--json] [--full] [--include-done] [--all] [--quality] | wv impact --suites --files=path1,path2|--files0-from=<file> [--unmatched]" "Walk the dependency graph from one or more seed nodes. Reports impacted nodes by depth, risk_score/risk_factors, nodes unblocked when seeds complete, and affected test suites. --files=path1,path2 derives seeds from node_files attribution or touched_files metadata (unknown paths emit empty result). --include-done also allows done file owners to become seeds and includes done impacted nodes. --direction=both (default) follows blocks|implements|addresses edges in both directions; fwd=outward only; rev=inward only. --depth=N (default 3). --all removes the 50-node cap. --full adds resolves|references|supersedes|obsoletes to the traversed edge types. --json returns structured output. --files0-from=<file> reads the paths NUL-separated from <file> (git -z output), for a path holding a comma or any other byte. --suites --files= skips the graph and prints the test suites .weave/test-map.conf routes the files to, as a JSON array, each suite with the reasons (rule, match, files) that selected it; --unmatched prints {suites, unmatched} instead, naming the files no route covers."
             ;;
         discover)
             print_command_help "wv discover <id> --json [--depth=N] [--limit=N]" "Compose query and impact signals into unknown-taxonomy buckets: known_knowns, known_unknowns, unknown_knowns, and unknown_unknown_candidates."
@@ -651,7 +657,7 @@ SEARCHHELP
             print_command_help "wv audit-pitfalls [--top=N] [--all] [--only-addressed] [--json]" "List unaddressed pitfalls (top 20 default); --all includes addressed."
             ;;
         edge-types)
-            print_command_help "wv edge-types [--stats] [--json]" "List valid semantic edge types and what each one means. --stats adds live edge counts from the graph."
+            print_command_help "wv edge-types [--stats] [--json] [--broken]" "List valid semantic edge types and what each one means. --stats adds live edge counts from the graph. --broken lists every stored edge that breaks its type's invariant, with the repair for its class."
             ;;
         doctor)
             print_command_help "wv doctor [--json] [--repair] [--agent]" "Run installation and surface-contract diagnostics for the CLI, hooks, and repo wiring. --agent adds python, pytest, import-path, and provenance checks for agent flows."
@@ -717,7 +723,7 @@ commits list from their children."
             print_command_help "wv clean-ghosts [--dry-run]" "Remove edges that reference deleted nodes."
             ;;
         compact)
-            print_command_help "wv compact [--older-than=Nd] [--dry-run] [--force] | --pre-cutover [--dry-run|--resume|--abort|--restore=MANIFEST]" "Delete replayed delta files after age and active-claim safety checks. --pre-cutover retires the v1 deltas the loader skips since the causal cutover, under the maintenance lock, with an equivalence check, a committed manifest and a declared identity transition; --resume/--abort finish an interrupted run, --restore brings the files back (docs/PROPOSAL-delta-retention.md)."
+            print_command_help "wv compact --pre-cutover [--dry-run|--resume|--abort|--restore=MANIFEST]" "Compaction runs only as --pre-cutover; without it wv compact refuses and deletes nothing (the age-based mode is retired, wv-00a3ba). --pre-cutover waits while another actor holds a claim and retires the v1 deltas the loader skips since the causal cutover, under the maintenance lock, with an equivalence check, a committed manifest and a declared identity transition; --resume/--abort finish an interrupted run, --restore brings the files back (docs/PROPOSAL-delta-retention.md)."
             ;;
         cutover)
             print_command_help "wv cutover [--yes] [--force] [--json]" "Stamp the causal cutover (.weave/causal-cutover) so cmd_load skips the pre-lineage v1 delta back-catalog. Operator-run; requires every agent synced."
@@ -774,7 +780,7 @@ cmd_help() {
     if [ -n "$topic" ]; then
         shift || true
         cmd_help_topic "$topic" "$@"
-        return $?
+        return "$?"
     fi
 
     cat <<EOF
@@ -797,6 +803,7 @@ Commands:
   work <id>         Claim node & set WV_ACTIVE for subagent context [--quiet]
   preflight <id>    Pre-action checks as JSON (blockers, contradictions, context load)
   recover           Resume incomplete operations (ship/sync/delete) [--auto] [--json] [--session] [--reproject]
+  hold [pin|release] Pin HEAD for a long run: Weave's own commits wait until release [--pid=] [--reason=] [--json]
   bootstrap         Single-call JSON bootstrap context for agents [--json]
     bootstrap-agent   Agent bootstrap contract with command/provenance/readiness [--json]
     ship-agent        Agent-safe non-interactive close + sync wrapper [--json]
@@ -804,7 +811,8 @@ Commands:
   cache             Claude prompt-cache diagnostics [--json]
   pending-close     List nodes awaiting human acknowledgement after learning overlap [--json]
   ready             List unblocked work
-  list              List nodes (excludes done by default)
+  queue             Open work in an advisory order, with reasons (read-only) [--explain=<id>] [--json-v2]
+  list            List nodes (excludes done by default)
   show <id>         Show node details
   status            Compact status for context injection
   update <id>       Update node (run 'wv update --help' for metadata forms and safer input)
@@ -833,7 +841,7 @@ Commands:
   session-summary   Session activity stats (nodes created/completed, learnings)
   audit-pitfalls    Show all pitfalls with resolution status
   pattern-audit     Audit source for recurring bug-pattern invariants [--json] [--strict]
-  edge-types        List valid semantic edge types [--stats] [--json]
+  edge-types        List valid semantic edge types [--stats] [--json] [--broken]
   repo-class        Inspect/set clone-local owned vs vendored-upstream classification; audit scaffolding exposure
   init-repo         Bootstrap owned repo for Weave [--agent=claude|copilot|codex|all] [--codex-hooks] [--update] [--force]
   self-update       Refresh installed wv from the dev clone recorded at install time
@@ -854,7 +862,7 @@ Commands:
   unarchive <id>    Restore a pruned node from .weave/archive/ [--dry-run] [--with-edges]
   clean-ghosts      Delete ghost edges referencing deleted nodes [--dry-run] [legacy compatibility]
   commit-refs       Audit recorded commit SHAs against the pushed branch [--json] [--all] [--prune]
-  compact           Delete replayed deltas after safety checks [--older-than=Nd]
+  compact           Retire replayed deltas: --pre-cutover only (Stage A)
   refs <file|text>  Extract cross-references (dry-run, no edges)
   import <file>     Import from beads JSONL or JSON
   quality <sub>     Code quality scanner (scan, hotspots, diff, promote, reset)

@@ -1,0 +1,168 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "criteria-cardinality-threshold",
+  "shape": "criteria-cardinality-threshold",
+  "summary": "Two nodes either side of the fixed criteria-count threshold of 50: 50 criteria carry no caveat, 51 carry suspicious_criteria_cardinality.",
+  "provenance": {
+    "observed": "2026-11-26",
+    "nodes": [
+      "wv-a40b5a"
+    ],
+    "note": "proposal open decision 3 settled by owner ruling 2026-11-26 (wv-acfa1e): a fixed threshold of 50, a named policy value; more than 50 is suspicious. The count is never truncated. Added for owner review."
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-26",
+    "basis": "owner review 2026-11-26 (wv-acfa1e): labels accepted as proposed"
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-14001",
+        "text": "task: port the option parser",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2",
+            "criterion 3",
+            "criterion 4",
+            "criterion 5",
+            "criterion 6",
+            "criterion 7",
+            "criterion 8",
+            "criterion 9",
+            "criterion 10",
+            "criterion 11",
+            "criterion 12",
+            "criterion 13",
+            "criterion 14",
+            "criterion 15",
+            "criterion 16",
+            "criterion 17",
+            "criterion 18",
+            "criterion 19",
+            "criterion 20",
+            "criterion 21",
+            "criterion 22",
+            "criterion 23",
+            "criterion 24",
+            "criterion 25",
+            "criterion 26",
+            "criterion 27",
+            "criterion 28",
+            "criterion 29",
+            "criterion 30",
+            "criterion 31",
+            "criterion 32",
+            "criterion 33",
+            "criterion 34",
+            "criterion 35",
+            "criterion 36",
+            "criterion 37",
+            "criterion 38",
+            "criterion 39",
+            "criterion 40",
+            "criterion 41",
+            "criterion 42",
+            "criterion 43",
+            "criterion 44",
+            "criterion 45",
+            "criterion 46",
+            "criterion 47",
+            "criterion 48",
+            "criterion 49",
+            "criterion 50"
+          ]
+        }
+      },
+      {
+        "id": "wv-14002",
+        "text": "task: port the config loader",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2",
+            "criterion 3",
+            "criterion 4",
+            "criterion 5",
+            "criterion 6",
+            "criterion 7",
+            "criterion 8",
+            "criterion 9",
+            "criterion 10",
+            "criterion 11",
+            "criterion 12",
+            "criterion 13",
+            "criterion 14",
+            "criterion 15",
+            "criterion 16",
+            "criterion 17",
+            "criterion 18",
+            "criterion 19",
+            "criterion 20",
+            "criterion 21",
+            "criterion 22",
+            "criterion 23",
+            "criterion 24",
+            "criterion 25",
+            "criterion 26",
+            "criterion 27",
+            "criterion 28",
+            "criterion 29",
+            "criterion 30",
+            "criterion 31",
+            "criterion 32",
+            "criterion 33",
+            "criterion 34",
+            "criterion 35",
+            "criterion 36",
+            "criterion 37",
+            "criterion 38",
+            "criterion 39",
+            "criterion 40",
+            "criterion 41",
+            "criterion 42",
+            "criterion 43",
+            "criterion 44",
+            "criterion 45",
+            "criterion 46",
+            "criterion 47",
+            "criterion 48",
+            "criterion 49",
+            "criterion 50",
+            "criterion 51"
+          ]
+        }
+      }
+    ],
+    "edges": []
+  },
+  "expected": {
+    "wv-14001": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "criteria_count": 50
+    },
+    "wv-14002": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "caveats": [
+        "suspicious_criteria_cardinality"
+      ],
+      "criteria_count": 51
+    }
+  }
+}

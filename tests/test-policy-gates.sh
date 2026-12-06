@@ -99,6 +99,26 @@ j work "$child"
 expect "claiming a done node without --reopen is denied" work policy_verdict reopen_requires_explicit_intent deny -
 j work "$child" --reopen
 expect "an explicit reopen is recorded" work policy_verdict reopen_requires_explicit_intent allow --reopen
+# A blocked node is not claimable (wv-627ba0): as the primary it would make the
+# edit guard refuse the very wv done that clears its blocker.
+blocker=$("$WV" add "gates blocker node" --parent="$epic" 2>/dev/null | tail -1)
+blocked=$("$WV" add "gates blocked node" --parent="$epic" 2>/dev/null | tail -1)
+"$WV" block "$blocked" --by="$blocker" >/dev/null 2>&1
+blocked_out=$(WV_ATTEMPT_JOURNAL="$JOURNAL" "$WV" work "$blocked" 2>&1 || true)
+expect "claiming a node with an open blocker is denied" work policy_verdict active_node_not_blocked deny -
+case "$blocked_out" in
+    *"$blocker"*) ok "the refusal names the open blocker" ;;
+    *) bad "the refusal names the open blocker" "got: $blocked_out" ;;
+esac
+blocked_status=$("$WV" show "$blocked" --json 2>/dev/null | jq -r '.status' 2>/dev/null || true)
+[ "$blocked_status" = "blocked" ] \
+    && ok "a refused claim leaves the blocked node unclaimed" \
+    || bad "a refused claim leaves the blocked node unclaimed" "status: ${blocked_status:-unreadable}"
+j work "$blocker"
+j "done" "$blocker" --skip-verification
+j work "$blocked"
+expect "once its blocker is done the node is claimable" work policy_verdict active_node_not_blocked allow -
+j "done" "$blocked" --skip-verification
 j "done" "$child" --skip-verification
 j "done" "$child" --skip-verification
 expect "closing a closed node is an expected conflict" "done" non_policy_refusal expected_conflict - -
@@ -275,15 +295,17 @@ refused_close "wv resolve is judged by the receipt" resolve "$loser"
     ok "a refused resolve leaves the contradiction in place" ||
     bad "a refused resolve leaves the contradiction in place"
 # quick creates and closes in one call, and without the Weave git hooks it
-# attributes no files, so no clause can deny it here. A backstop stricter than
+# attributes no files, so no clause can deny it here. Its text shares no word
+# with the other probes: quick's duplicate check refused "quick close probe" as
+# a repeat of "bulk close probe" before the close was ever reached. A backstop stricter than
 # the receipt proves the route instead: a bare UPDATE would fail with only error
 # text, while the receipt transaction records the disagreement.
 sq "CREATE TRIGGER test_quick_backstop BEFORE UPDATE OF status ON nodes
-    WHEN NEW.status='done' AND OLD.status='active' AND NEW.text='quick close probe'
+    WHEN NEW.status='done' AND OLD.status='active' AND NEW.text='quick receipt backstop ferry'
     BEGIN SELECT RAISE(ABORT, 'GraphPolicyViolation: quick backstop'); END;"
-j quick "quick close probe"
+j quick "quick receipt backstop ferry"
 expect "wv quick's close runs in the receipt transaction" quick non_policy_refusal infrastructure_failure - -
-[ "$(sq "SELECT status FROM nodes WHERE text='quick close probe';")" = "active" ] &&
+[ "$(sq "SELECT status FROM nodes WHERE text='quick receipt backstop ferry';")" = "active" ] &&
     ok "quick left the refused node active" || bad "quick left the refused node active"
 sq "DROP TRIGGER test_quick_backstop;"
 # The receipt judges only active->done, as the trigger's WHEN does: a todo

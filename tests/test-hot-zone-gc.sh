@@ -54,6 +54,15 @@ if [ -n "$M" ]; then
 else
     ok "under an empty mount point: skipped (no writable cache directory)"
 fi
+# A Weave scratch tree (wv_scratch_create) holds only disposable state: an
+# owner inside one is gone once it is, even off the temporary roots, and only
+# inside such a tree (wv-42cc31). The root sits outside every temporary root.
+SR="$ABSENT/scratch-root"
+check "inside a vanished Weave scratch tree: gone" "gone" \
+  "$(WV_SCRATCH_ROOT="$SR" state "$SR/wv-scratch.Ab12Cd/scratch/14/tree")"
+check "elsewhere under the scratch root: unknown" "unknown" "$(WV_SCRATCH_ROOT="$SR" state "$SR/other/repo")"
+check "the same tree under another scratch root: unknown" "unknown" \
+  "$(WV_SCRATCH_ROOT="$ABSENT/elsewhere" state "$SR/wv-scratch.Ab12Cd/scratch/14/tree")"
 : > "$T/projects/afile"
 check "the owner path is a file: unknown" "unknown" "$(state "$T/projects/afile")"
 out=$(z="$T/zone-why"; mkdir -p "$z"; printf '%s\n' "$ABSENT/d/repo" > "$z/.repo_root"; \
@@ -137,6 +146,47 @@ has "the deleted one is an orphan for gc" "orphan hot-zones|1 dir(s)" "$out"
 has "the unknown ones are reported apart" "unknown hot-zone owners|2 dir(s)" "$out"
 unknown_line=$(printf '%s\n' "$out" | grep -F "unknown hot-zone owners" || true)
 lacks "and gc is not advised for them" "run: wv hotzone gc" "$unknown_line"
+
+echo "a zone without a database is judged, never skipped (wv-42cc31)"
+# Placement stamps .repo_root before any database exists, so a zone can hold
+# only its owner record; gc used to skip every directory lacking brain.db.
+wvz hotzone gc >/dev/null   # settle the zones above
+dbless() {  # dbless <name> <owner or ""> <age-seconds>
+    mkdir -p "$BASE/$1"; chmod 700 "$BASE/$1"
+    [ -n "$2" ] && printf '%s\n' "$2" > "$BASE/$1/.repo_root"
+    [ -f "$BASE/$1/.repo_root" ] && aged "$BASE/$1/.repo_root" "$3"
+    aged "$BASE/$1" "$3"
+}
+dbless bbbb0001 "$T/projects/deleted3" 10800
+dbless bbbb0002 "$T/projects/deleted4" 60
+dbless bbbb0003 "$T/projects/live" 10800
+dbless bbbb0004 "" 10800
+out=$(wvz hotzone gc --dry-run)
+has "an old database-less zone of a deleted repository is eligible" "would quarantine: $BASE/bbbb0001" "$out"
+lacks "a young one is not" "would quarantine: $BASE/bbbb0002" "$out"
+lacks "a live owner's is not" "would quarantine: $BASE/bbbb0003" "$out"
+has "one with neither database nor owner is kept, with why" "kept: $BASE/bbbb0004/ (owner unknown: no owner recorded" "$out"
+has "the young one is counted as skipped" "1 skipped (< 1h old)" "$out"
+list=$(wvz hotzone list --json)
+check "list shows the database-less zones" "4" "$(jq '[.[] | select(.path | test("bbbb000"))] | length' <<<"$list")"
+check "and says they have no database, not an unread count" "false" "$(jq -r '[.[] | select(.path | endswith("bbbb0001"))][0].database' <<<"$list")"
+check "listing creates no database" "no" "$([ -e "$BASE/bbbb0001/brain.db" ] && echo yes || echo no)"
+out=$(wvz doctor --json | python3 -c 'import json,sys
+for c in json.load(sys.stdin).get("checks", []):
+    if c.get("check") == "orphan hot-zones":
+        print(c["detail"])')
+has "doctor counts the database-less orphans too" "2 dir(s)" "$out"
+out=$(wvz hotzone gc)
+check "gc quarantines the old one" "yes" "$([ -n "$(qdir bbbb0001)" ] && echo yes || echo no)"
+check "and leaves the young, live and unknown ones" "yes yes yes" \
+  "$(for z in bbbb0002 bbbb0003 bbbb0004; do [ -d "$BASE/$z" ] && printf 'yes ' || printf 'no '; done | xargs)"
+Q=$(qdir bbbb0001)
+aged "$Q/.repo_root" -60   # written after quarantine
+out=$(WV_HOTZONE_QUARANTINE_DAYS=0 wvz hotzone gc)
+has "a database-less quarantined zone written since is kept" "quarantine kept: $Q" "$out"
+aged "$Q/.repo_root" 10800
+out=$(WV_HOTZONE_QUARANTINE_DAYS=0 wvz hotzone gc)
+has "and is purged once untouched past retention" "purged: $Q" "$out"
 
 echo "rebuild advice moves the zone aside"
 out=$(bash -c 'source "$1"; hot_zone_rebuild_advice /tmp/weave-hotzone-1/abcd' _ "$RESOLVER")

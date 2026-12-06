@@ -1,0 +1,96 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "missing-criteria",
+  "shape": "task-without-criteria",
+  "summary": "An executable task with no done criteria beside a sibling that has them.",
+  "provenance": {
+    "observed": "2026-09-10",
+    "nodes": [
+      "wv-c918c4"
+    ],
+    "note": "two zero-criterion probe nodes in the 2026-09-10 snapshot"
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-26",
+    "basis": "judge panel 180935b26 (docs/findings/judge-queue-labels-s0-2026-11-26) and owner rulings on Q5, Q8"
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-05001",
+        "text": "epic: probe cleanup",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "epic",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-05002",
+        "text": "task: probe node",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task"
+        }
+      },
+      {
+        "id": "wv-05003",
+        "text": "task: remove stale probes",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      }
+    ],
+    "edges": [
+      {
+        "source": "wv-05002",
+        "target": "wv-05001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-05003",
+        "target": "wv-05001",
+        "type": "implements"
+      }
+    ]
+  },
+  "expected": {
+    "wv-05001": {
+      "disposition": "container",
+      "work_class": "unknown",
+      "leverage": "container",
+      "reasons": [
+        "container_has_open_children"
+      ]
+    },
+    "wv-05002": {
+      "disposition": "reconcile",
+      "work_class": "unknown",
+      "leverage": "leaf",
+      "reasons": [
+        "missing_done_criteria"
+      ]
+    },
+    "wv-05003": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "leaf"
+    }
+  }
+}

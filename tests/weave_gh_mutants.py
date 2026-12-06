@@ -119,6 +119,11 @@ MUTANTS: list[tuple[str, str, str, str, str]] = [
     # The check returns the graph path the sync lock sits beside (wv-0ae4cb).
     ("G33", "__main__.py", "    db_path = _check_hot_zone()\n",
      "    db_path = \"brain.db\"\n", "weave_gh writes before checking the hot-zone base"),
+    # A malformed priority is reported, never read as a silent 2 (wv-edfa89).
+    ("G34", "models.py", '    raise ValueError(f"priority is {value!r}, expected an int 0-4 or P0-P4")',
+     "    return 2", "a malformed priority reads as 2"),
+    ("G35", "data.py", '        parse_priority(meta.get("priority"))\n', "        pass\n",
+     "wv list rows skip the priority check"),
 ]
 
 

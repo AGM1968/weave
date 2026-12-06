@@ -1,0 +1,66 @@
+{
+  "format": "weave.gate-input-key.v2",
+  "node": "wv-64aabf",
+  "identity_schema": "contracts/gate-input-key-v2.schema.json",
+  "engine": "scripts/lib/wv-gate-suite.py describe()",
+  "golden": "tests/fixtures/gate-input-key/v2",
+  "suite": "tests/test-gate-input-key-contract.sh",
+  "key": {
+    "form": "snapshot-v2:<sha256 hex of the canonical identity bytes>",
+    "pattern": "^snapshot-v2:[0-9a-f]{64}$",
+    "prefix": "snapshot-v2:",
+    "digest": "sha256, lowercase hex",
+    "canonical_form": {
+      "name": "python-json-sorted-ascii",
+      "definition": "The bytes of Python json.dumps(identity, sort_keys=True) with its defaults, encoded as UTF-8.",
+      "rules": [
+        "object keys sorted by Unicode code point, at every depth",
+        "separators ', ' between members and elements and ': ' between key and value",
+        "every character outside ASCII written as a lowercase \\uXXXX escape; a character above U+FFFF as its UTF-16 surrogate pair",
+        "\\\" \\\\ \\n \\r \\t \\b \\f escaped as named; any other control character below U+0020 as \\u00XX",
+        "integers, booleans and null only: the identity schema admits no other number"
+      ],
+      "not_rfc8785": "This is not contracts/canonical-json-v1.json (RFC 8785): that form is compact, unescaped UTF-8 and sorts by UTF-16 code unit. Moving the key onto it changes every key and is key v3."
+    }
+  },
+  "tree_digest": "inputs.tree_sha256 is the sha256 of '<path>\\0<ls-tree metadata>\\n' for every tree entry in code-point order of path, leaving out graph state unless inputs.graph_state is true.",
+  "graph_state_paths": [
+    ".weave/state.sql",
+    ".weave/nodes.jsonl",
+    ".weave/edges.jsonl",
+    ".weave/deltas",
+    ".weave/trails.md",
+    ".weave/breadcrumbs.md",
+    ".weave/runtime.md",
+    ".weave/quality-adjudications.jsonl"
+  ],
+  "context_rule": {
+    "rule": "context (precommit or prepush, from WV_GATE_CONTEXT) is in every suite's key, whether or not the suite reads it.",
+    "ruling": "owner 2026-11-29, finding wv-c102e3",
+    "why": "A suite may branch on WV_GATE_CONTEXT (wv-4ccafa); a green under one phase does not certify the other. Narrowing waits for an enforced differential rerun (decision wv-f68d81, P3 wv-cd5342).",
+    "measured_cost": "2026-11-29: 0 of 49 pre-push suite runs since 2026-11-23 were of a suite pre-commit ran: pre-push runs only the [heavy] tier, which pre-commit never runs. Keeping the context costs no reuse today.",
+    "revisit_when": "a suite can be selected in both phases, for example a [heavy] suite that pre-commit also runs",
+    "carried_twice": "The context enters the key twice: as the context field and as WV_GATE_CONTEXT inside environment_sha256, because the suite's execution environment carries it. Narrowing it is one change to both, never to the field alone."
+  },
+  "supersession": [
+    "A key's prefix names its version. Reuse is an exact string match of the plan's key against an '@inputs:<key>' ledger row, so a snapshot-v1 key never matches a snapshot-v2 row, nor the reverse.",
+    "key_version: 2 is inside the hashed identity, so no v2 identity can hash to a key another version also produces.",
+    "Any change to the identity's fields, their meaning or the canonical form is a new key version with a new prefix and a new schema file; it never reuses rows of an older version.",
+    "A change to a hashed input (backend bytes, router, invoking files, tools, policy, environment) changes keys without a new version: that is the key working."
+  ],
+  "failure_semantics": [
+    "An input describe cannot establish (a missing toolchain, a test map that is not a regular file, an unsupported policy or dependency, a newline in a routed path, shallow history for the legacy bootstrap) refuses the gate: 'cannot establish frozen suite inputs'. It never yields an empty or partial identity, and an empty input set is never read as covering everything.",
+    "A selected frozen suite whose plan key is missing or does not match the key pattern fails the reuse check ('missing frozen suite key'); it is never treated as a match, and the suite runs.",
+    "A failed reuse check drops reuse for every candidate in that gate, not only the suite with the bad key: each runs with reason no_state. This fails safe but is coarse.",
+    "Two layers (owner ruling 2026-11-30, wv-f7ced5): describe failing refuses the gate, because the frozen plan it builds serves both reuse and execution; a reuse check failing runs the suite, because reuse only removes work.",
+    "Only a ledger row on the exact key with exit code 0 is reused. A red row, a row for another key (stale), no row (unknown) or an unreadable ledger runs the suite.",
+    "A suite in checkout mode has no key and always runs."
+  ],
+  "latency_budget": {
+    "measured": "2026-11-29 on the builder's reference host (Linux x86_64, Python 3.13): describe of 3 suites p50 0.69 s, of 12 suites p50 1.40 s, of all 272 frozen suites about 25 s; about 0.4 s fixed plus 80 ms per suite.",
+    "budget": "describe for a gate's selected suites stays within 3 s at 16 suites on the reference host, and within 2 percent of the gate's measured pre-commit p50 wall time.",
+    "breach": "A breach is a finding against this contract, not a reason to drop a hashed input.",
+    "authority": "Owner ruling 2026-11-30 (wv-f7ced5): this budget is authoritative over the design note docs/findings/gate-tax-l1-design-2026-11-29/README.md. The relative clause becomes the binding one as the gate gets faster: at a 50 s pre-commit p50 it allows 1 s.",
+    "rust_target": "Under 1 s for a gate's selected suites is an acceptance criterion for a Rust implementation of describe (wv-78cf73)."
+  }
+}

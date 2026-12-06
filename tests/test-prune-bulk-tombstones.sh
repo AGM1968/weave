@@ -18,7 +18,7 @@ export WV_CALL_SOURCE=test
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WV="$REPO_ROOT/scripts/wv"
-TEST_DIR=$(mktemp -d)
+TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$TEST_DIR"' EXIT
 export WV_HOT_ZONE="$TEST_DIR/hot"
 WV_DB="$WV_HOT_ZONE/brain.db"   # derived by wv; not exported (see test-tombstone-reconcile.sh)

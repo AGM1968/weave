@@ -77,6 +77,25 @@ def parse_gh_issue(value: Any) -> int | None:
     raise ValueError(f"gh_issue is {value!r}, expected a positive int")
 
 
+_PRIORITY_STR_RE = re.compile(r"P[0-4]")
+
+
+def parse_priority(value: Any) -> int:
+    """Return a ``metadata.priority`` value as an integer 0-4.
+
+    None (absent) is the default 2. An int 0-4 is itself and "P0".."P4" is its
+    integer, the two forms wv add and wv update accept. Anything else raises
+    ValueError: a silent 2 hid malformed priorities from sync (wv-edfa89).
+    """
+    if value is None:
+        return 2
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 4:
+        return value
+    if isinstance(value, str) and _PRIORITY_STR_RE.fullmatch(value):
+        return int(value[1])
+    raise ValueError(f"priority is {value!r}, expected an int 0-4 or P0-P4")
+
+
 @dataclass
 class WeaveNode:
     """A node in the Weave graph."""
@@ -94,11 +113,8 @@ class WeaveNode:
 
     @property
     def priority(self) -> int:
-        """Node priority (1-4, default 2). Non-numeric values fall back to 2."""
-        try:
-            return int(self.metadata.get("priority", 2))
-        except (ValueError, TypeError):
-            return 2
+        """Node priority (0-4, default 2); ValueError if malformed."""
+        return parse_priority(self.metadata.get("priority"))
 
     @property
     def node_type(self) -> str:

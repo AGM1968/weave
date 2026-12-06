@@ -9,7 +9,7 @@ export WV_CALL_SOURCE=test
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT/scripts/lib/wv-delta.sh"
 
-TMP=$(mktemp -d)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 DB="$TMP/delta-v2.db"
 OUT="$TMP/out"

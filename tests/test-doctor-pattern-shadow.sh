@@ -253,6 +253,77 @@ test_json_mode_names_the_invalid_rule() {
     assert_contains "$row" '{"status":"warn","named":true}' "doctor --json marks pattern-rules warn and names the file"
 }
 
+# ─── Recorded overrides (wv-9857f1) ──────────────────────────────────────────
+# A deliberate local override is recorded in .weave/quality-overrides.json
+# against the sha256 of the managed file it was compared with. It stays quiet
+# while that file is unchanged and warns again once it changes.
+
+# shadow_fixture: a managed rule and a same-id local copy, as test_shadowed_rule_warns.
+shadow_fixture() {
+    mkdir -p .weave/patterns/managed "$WV_CONFIG_DIR/quality-patterns/managed"
+    echo "shadowed-rule.yaml" > .weave/patterns/managed/.overridden
+    echo "shadowed-rule.yaml" > "$WV_CONFIG_DIR/quality-patterns/managed/manifest.txt"
+    printf 'id: shadowed-rule\nlanguage: prose\nkind: regex\npatterns:\n  - managed\n' \
+        > "$WV_CONFIG_DIR/quality-patterns/managed/shadowed-rule.yaml"
+    printf 'id: shadowed-rule\nlanguage: prose\nkind: regex\npatterns:\n  - managed\n  - superset\n' \
+        > .weave/patterns/shadowed-rule.yaml
+}
+
+managed_sha() { sha256sum "$WV_CONFIG_DIR/quality-patterns/managed/shadowed-rule.yaml" | cut -d' ' -f1; }
+
+test_unrecorded_shadow_prints_the_record_entry() {
+    echo "-- an unrecorded shadow names the entry that would record it"
+    shadow_fixture
+    local err
+    err=$("$WV" quality patterns list 2>&1 >/dev/null || true)
+    assert_contains "$err" "shadows an available" "the shadow still warns"
+    assert_contains "$err" "\"shadowed-rule\": \"$(managed_sha)\"" "the warning prints the record entry with the managed sha256"
+}
+
+test_recorded_override_is_quiet_until_managed_changes() {
+    echo "-- a recorded override is quiet until the managed rule changes"
+    shadow_fixture
+    printf '{"patterns": {"shadowed-rule": "%s"}}\n' "$(managed_sha)" > .weave/quality-overrides.json
+    local err out
+    err=$("$WV" quality patterns list 2>&1 >/dev/null || true)
+    assert_not_contains "$err" "shadows an available" "patterns list is quiet on a recorded override"
+    out=$("$WV" doctor 2>&1 || true)
+    assert_contains "$out" "no managed-rule shadowing detected" "doctor passes a recorded override"
+
+    printf '  - improved\n' >> "$WV_CONFIG_DIR/quality-patterns/managed/shadowed-rule.yaml"
+    err=$("$WV" quality patterns list 2>&1 >/dev/null || true)
+    assert_contains "$err" "shadows an available" "a changed managed rule warns again"
+    assert_contains "$err" "changed since its override was recorded" "the warning says the managed rule changed"
+    out=$("$WV" doctor 2>&1 || true)
+    assert_contains "$out" "managed rule(s) shadowed by a local copy" "doctor warns again after the managed rule changes"
+}
+
+test_unreadable_record_never_silences() {
+    echo "-- an unreadable override record silences nothing"
+    shadow_fixture
+    printf '{"patterns": ' > .weave/quality-overrides.json
+    local err
+    err=$("$WV" quality patterns list 2>&1 >/dev/null || true)
+    assert_contains "$err" "shadows an available" "the shadow warns under a malformed record"
+    assert_contains "$err" "cannot be read" "the warning names the unreadable record"
+}
+
+test_guide_override_follows_the_same_record() {
+    echo "-- guide-shadow: unrecorded warns, recorded passes, changed package guide warns"
+    local pkg="$PROJECT_ROOT/scripts/weave_quality/guides/unquoted-expansion.md" out sha
+    mkdir -p .weave/guides
+    cp "$pkg" .weave/guides/unquoted-expansion.md
+    out=$("$WV" doctor 2>&1 || true)
+    assert_contains "$out" "shadowing a package guide of the same id: unquoted-expansion" "an unrecorded guide shadow warns"
+    sha=$(sha256sum "$pkg" | cut -d' ' -f1)
+    printf '{"guides": {"unquoted-expansion": "%s"}}\n' "$sha" > .weave/quality-overrides.json
+    out=$("$WV" doctor 2>&1 || true)
+    assert_contains "$out" "recorded against the current package guide: unquoted-expansion" "a recorded guide override passes"
+    printf '{"guides": {"unquoted-expansion": "%s"}}\n' "$(printf '0%.0s' $(seq 64))" > .weave/quality-overrides.json
+    out=$("$WV" doctor 2>&1 || true)
+    assert_contains "$out" "unquoted-expansion (package guide changed since the recorded override)" "a record against another package version warns"
+}
+
 # ─── Main ─────────────────────────────────────────────────────────────────────
 
 main() {
@@ -269,6 +340,10 @@ main() {
     setup_test_env; test_valid_rule_files_pass
     setup_test_env; test_no_pattern_dir_skips_rule_check
     setup_test_env; test_json_mode_names_the_invalid_rule
+    setup_test_env; test_unrecorded_shadow_prints_the_record_entry
+    setup_test_env; test_recorded_override_is_quiet_until_managed_changes
+    setup_test_env; test_unreadable_record_never_silences
+    setup_test_env; test_guide_override_follows_the_same_record
 
     echo ""
     echo "========================================"

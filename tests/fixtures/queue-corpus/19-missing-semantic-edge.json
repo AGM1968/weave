@@ -1,0 +1,106 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "missing-semantic-edge",
+  "shape": "owner-field-without-edge",
+  "summary": "An open node whose superseded_by names another node with no supersedes edge between them, beside a pair the field and the edge both join.",
+  "provenance": {
+    "observed": "2026-11-26",
+    "nodes": [
+      "wv-a40b5a"
+    ],
+    "note": "missing_semantic_edge had no fixture. superseded_by is the one metadata field the CLI writes together with an edge (the supersedes contract invariant, the merge winner, remember --supersedes); 27 live nodes carry it. Other fields that hold a node id (triage_by, deferred_by, release_ruling, source_node) record provenance and have no edge contract. Added under wv-acfa1e for owner review."
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-26",
+    "basis": "owner review 2026-11-26 (wv-acfa1e): labels accepted as proposed; open questions answered as proposed: wv-13001 is open and names a successor. S1c's superseded_open may also apply once ruled; this fixture labels only the S1b candidate and leaves the disposition runnable, because a missing edge is a candidate, not a stored invariant violation. the named node (wv-13002) carries nothing."
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-13001",
+        "text": "task: the first parser rewrite",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "superseded_by": "wv-13002"
+        }
+      },
+      {
+        "id": "wv-13002",
+        "text": "task: the second parser rewrite",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-13003",
+        "text": "task: the old index layout",
+        "status": "done",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "superseded_by": "wv-13004"
+        }
+      },
+      {
+        "id": "wv-13004",
+        "text": "task: the new index layout",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      }
+    ],
+    "edges": [
+      {
+        "source": "wv-13003",
+        "target": "wv-13004",
+        "type": "supersedes"
+      }
+    ]
+  },
+  "expected": {
+    "wv-13001": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "caveats": [
+        "missing_semantic_edge"
+      ]
+    },
+    "wv-13002": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan"
+    },
+    "wv-13004": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "leaf"
+    }
+  }
+}

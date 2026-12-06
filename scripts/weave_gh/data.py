@@ -20,6 +20,7 @@ from weave_gh.models import (
     GitHubIssue,
     WeaveNode,
     parse_gh_issue,
+    parse_priority,
 )
 
 
@@ -118,6 +119,10 @@ def _parse_node_row(item: Any) -> WeaveNode:
         raise ValueError(f"{node_id}: {e}") from e
     if gh_issue is not None:
         meta = {**meta, "gh_issue": gh_issue}
+    try:
+        parse_priority(meta.get("priority"))
+    except ValueError as e:
+        raise ValueError(f"{node_id}: {e}") from e
     return WeaveNode(
         id=node_id,
         text=_require_str(item, "text") or "",

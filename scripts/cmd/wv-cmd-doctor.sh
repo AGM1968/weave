@@ -400,7 +400,7 @@ _doctor_check_edge_invariants() {
     elif [ -n "$edges" ]; then
         n=$(( $(wc -l <<< "$edges") ))
         list=$(head -5 <<< "$edges" | tr '\n' ';' | sed 's/;$//; s/;/; /g')
-        _doctor_record "edge invariants" "warn" "$n stored edge(s) break their type's invariant: $list$([ "$n" -gt 5 ] && echo '; ...') — see contracts/edge-types-v1.json"
+        _doctor_record "edge invariants" "warn" "$n stored edge(s) break their type's invariant: $list$([ "$n" -gt 5 ] && echo '; ...') — list all with each repair: wv edge-types --broken"
     else
         _doctor_record "edge invariants" "pass" "every stored edge keeps its type's invariant"
     fi
@@ -599,6 +599,81 @@ _doctor_check_codex_mcp() {
     else
         _doctor_record "codex mcp" "warn" "Weave MCP not registered for Codex; optional: wv init-repo --agent=codex --codex-mcp"
     fi
+}
+
+# _doctor_adapter_rows -- the adapter files Weave writes into a repository that
+# can name its own scripts/wv, one per line: path, a jq program listing the
+# entries that call a repo-local scripts/wv, the command that rewrites the file,
+# and what a person does after it. A new host costs a row, not a check.
+_doctor_adapter_rows() {
+    local local_wv='test("(^|[^A-Za-z0-9_./-])\\./scripts/wv|show-toplevel\\)/scripts/wv")'
+    printf '%s\t%s\t%s\t%s\n' \
+        .codex/weave.json \
+        "[paths(strings) as \$p | select(getpath(\$p) | $local_wv) | \$p | map(tostring) | join(\".\") | sub(\"\\\\.command\$\"; \"\")]" \
+        "wv init-repo --agent=codex --update" "" \
+        .codex/hooks.json \
+        "[.hooks | to_entries[] | .key as \$e | .value[]?.hooks[]? | select((.command // \"\") | $local_wv) | \$e] | unique" \
+        "wv init-repo --agent=codex --codex-hooks --update" \
+        "then trust the rewritten hooks in Codex with /hooks: Codex skips a changed entry until a person trusts it again" \
+        .github/hooks/weave.json \
+        "[.hooks | to_entries[] | .key as \$e | .value[]? | select((.command // \"\") | $local_wv) | \$e] | unique" \
+        "wv init-repo --agent=copilot --update" "then review the hooks before use"
+}
+
+# _doctor_check_adapter_commands -- each Weave-written adapter file whose
+# entries call a repo-local scripts/wv the repository does not have
+# (wv-451529). Such an entry cannot run: unavailable enforcement, inconclusive,
+# never clean. wv init-repo --update refreshes procedure projections only; it
+# rewrites command entries and hooks on an explicit --agent, because a rewritten
+# Codex hook entry needs a person to trust it again (ruling wv-2d8b49).
+# _doctor_codex_adoption <root> -- what `wv init-repo --agent=codex` would add
+# to ROOT beyond the contract, as one phrase ("AGENTS.md and 10 skills in
+# .agents/skills"), empty when nothing. An explicit --agent adopts a surface
+# (ruling wv-2d8b49), so a remedy that names that command must say what it
+# adopts (wv-ecd86e). The skills come from the installed projector run into a
+# scratch copy, so the projection rules stay in the projector alone; AGENTS.md
+# is init-repo's own rule: written when the repository has none (wv-dce969).
+# Unknown (no projector, or a refusal) prints "the neutral skills in
+# .agents/skills" rather than claiming none.
+_doctor_codex_adoption() {
+    local root="$1" config_dir="${WV_CONFIG_DIR:-$HOME/.config/weave}" tmp n=0 parts=()
+    [ -e "$root/AGENTS.md" ] || parts+=("AGENTS.md")
+    if ! grep -rqsF -- 'WEAVE-MANAGED-SKILL' "$root/.agents/skills"; then
+        if [ -x "$config_dir/project-procedures.sh" ] && tmp=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX" 2>/dev/null); then
+            [ -f "$root/.codex/weave.json" ] && mkdir -p "$tmp/.codex" && cp -a "$root/.codex/weave.json" "$tmp/.codex/weave.json"
+            if "$config_dir/project-procedures.sh" --repo="$root" --out="$tmp" --agent=codex >/dev/null 2>&1; then
+                n=$(find "$tmp/.agents/skills" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')
+                [ "$n" -gt 0 ] && parts+=("$n skills in .agents/skills")
+            else
+                parts+=("the neutral skills in .agents/skills")
+            fi
+            rm -rf "$tmp"
+        else
+            parts+=("the neutral skills in .agents/skills")
+        fi
+    fi
+    case "${#parts[@]}" in
+        0) ;;
+        1) printf '%s' "${parts[0]}" ;;
+        *) printf '%s and %s' "${parts[0]}" "${parts[1]}" ;;
+    esac
+}
+
+_doctor_check_adapter_commands() {
+    local git_root rel prog cmd after entries adopts seen=0 stale=0
+    git_root=$(git rev-parse --show-toplevel 2>/dev/null) || return 0
+    while IFS=$'\t' read -r rel prog cmd after; do
+        [ -f "$git_root/$rel" ] || continue
+        entries=$(jq -er "$prog | join(\", \")" "$git_root/$rel" 2>/dev/null) || continue
+        seen=$((seen + 1))
+        [ -n "$entries" ] && [ ! -x "$git_root/scripts/wv" ] || continue
+        adopts=""
+        case "$cmd" in *--agent=codex*) adopts=$(_doctor_codex_adoption "$git_root") ;; esac
+        _doctor_record "adapter commands" "warn" "$rel: entries for $entries call ./scripts/wv, which this repository does not have: enforcement unavailable -- run: $cmd${after:+, }${after}${adopts:+; it also adopts $adopts here (drop them before committing if you want the contract only)}"
+        stale=1
+    done < <(_doctor_adapter_rows)
+    [ "$seen" -gt 0 ] && [ "$stale" = 0 ] && _doctor_record "adapter commands" "pass" "every Weave adapter entry names a wv this repository can run"
+    return 0
 }
 
 # Detect the project Codex hook config and report its trust. Trust is granted
@@ -910,8 +985,9 @@ _doctor_check_hot_zone_orphans() {
     local hz_parent; hz_parent=$(dirname "$hot_zone")
     [ -d "$hz_parent" ] || return 0
     local gone=0 unknown=0 d state first_unknown=""
+    # Every directory of the family, a database or not: the same set gc judges
+    # (wv-42cc31).
     for d in "$hz_parent"/*/; do
-        [ -f "${d}brain.db" ] || continue
         [ "${d%/}" = "$hot_zone" ] && continue
         state=$(hot_zone_owner_state "${d%/}")
         case "${state%%$'\t'*}" in
@@ -960,6 +1036,44 @@ _doctor_check_pattern_rules() {
         _doctor_record "pattern-rules" "warn" "$count pattern rule file(s) not applied: $bad — fix or remove each, then run 'wv quality patterns validate'"
     else
         _doctor_record "pattern-rules" "pass" "every pattern rule file is valid"
+    fi
+}
+
+# _doctor_check_guide_shadow -- coaching guide advisory, mirroring the
+# managed-pattern shadow check. A project override under .weave/guides/ outranks
+# the package guide of the same id, so a stale override silently outranks an
+# improved one indefinitely -- the same failure the pattern-shadow record exists
+# to surface. Overrides recorded in .weave/quality-overrides.json stay quiet
+# until the package guide changes (wv-9857f1).
+_doctor_check_guide_shadow() {
+    [ -d "${WEAVE_DIR:-}/guides" ] || return 0
+    local _gs_file _gs_name _gs_pypath _gs_pkg _gs_out _gs_rc=0 _gs_warn _gs_recorded
+    local -a _gs_assets=()
+    _gs_pypath="$(_wv_python_module_path weave_quality 2>/dev/null)"
+    _gs_pkg="$_gs_pypath/weave_quality/guides"
+    for _gs_file in "${WEAVE_DIR:-}"/guides/*.md; do
+        [ -f "$_gs_file" ] || continue
+        _gs_name="$(basename "$_gs_file")"
+        [ -f "$_gs_pkg/$_gs_name" ] || continue
+        _gs_assets+=("${_gs_name%.md}=$_gs_pkg/$_gs_name")
+    done
+    # A shadow recorded in .weave/quality-overrides.json against the package
+    # guide's current sha256 is a deliberate override and stays quiet; a
+    # changed package guide or an unreadable record warns (wv-9857f1).
+    if [ "${#_gs_assets[@]}" -eq 0 ]; then
+        _doctor_record "guide-shadow" "pass" "no project guide is shadowing a package guide"
+    else
+        _gs_out=$(_wv_agent_python_exec_module weave_quality.overrides "$_gs_pypath" \
+            --repo "$REPO_ROOT" --kind guides "${_gs_assets[@]}" 2>/dev/null) || _gs_rc=$?
+        if [ "$_gs_rc" -ne 0 ] || ! _gs_warn=$(printf '%s' "$_gs_out" | jq -er \
+                '[.[] | select(.state != "recorded") | .id + (if .state == "changed" then " (package guide changed since the recorded override)" else "" end)] | join(", ")' 2>/dev/null); then
+            _doctor_record "guide-shadow" "warn" "could not evaluate guide overrides ($(printf '%s' "$_gs_out" | jq -r '.detail // "no detail"' 2>/dev/null || echo 'no detail')); shadowing: ${_gs_assets[*]%%=*}"
+        elif [ -n "$_gs_warn" ]; then
+            _doctor_record "guide-shadow" "warn" "project guide(s) shadowing a package guide of the same id: $_gs_warn — confirm the override is still wanted, then record it in .weave/quality-overrides.json (\"guides\": {\"<id>\": \"<package guide sha256>\"})"
+        else
+            _gs_recorded=$(printf '%s' "$_gs_out" | jq -r 'map(.id) | join(", ")')
+            _doctor_record "guide-shadow" "pass" "project guide override(s) recorded against the current package guide: $_gs_recorded"
+        fi
     fi
 }
 
@@ -1276,6 +1390,7 @@ cmd_doctor() {
     _doctor_check_storage
     _doctor_check_repository_state
     _doctor_check_surfaces
+    _doctor_check_adapter_commands
     _doctor_check_mcp_server
 
     if [ "$_dr_agent" = true ]; then
@@ -1831,25 +1946,8 @@ Inspect before explicitly authorizing per-node takeover with wv work ID --force;
     # 14a-ter-ter. Invalid pattern-rule files (wv-0e4a57).
     _doctor_check_pattern_rules
 
-    # 14a-quinquies. Coaching guide advisories, mirroring the managed-pattern
-    # family above. A project override under .weave/guides/ outranks the package
-    # guide of the same id, so a stale override silently outranks an improved one
-    # indefinitely -- the same failure the pattern-shadow record exists to surface.
-    if [ -d "${WEAVE_DIR:-}/guides" ]; then
-        local _gs_shadowed="" _gs_file _gs_name _gs_pkg
-        _gs_pkg="$(_wv_python_module_path weave_quality 2>/dev/null)/weave_quality/guides"
-        for _gs_file in "${WEAVE_DIR:-}"/guides/*.md; do
-            [ -f "$_gs_file" ] || continue
-            _gs_name="$(basename "$_gs_file")"
-            [ -f "$_gs_pkg/$_gs_name" ] || continue
-            _gs_shadowed="${_gs_shadowed:+$_gs_shadowed, }${_gs_name%.md}"
-        done
-        if [ -n "$_gs_shadowed" ]; then
-            _doctor_record "guide-shadow" "warn" "project guide(s) shadowing a package guide of the same id: $_gs_shadowed — confirm the override is still wanted"
-        else
-            _doctor_record "guide-shadow" "pass" "no project guide is shadowing a package guide"
-        fi
-    fi
+    # 14a-quinquies. Coaching guide shadowing (_doctor_check_guide_shadow).
+    _doctor_check_guide_shadow
 
     # Guide validity and coaching completeness (wv-7730bd), computed by the
     # shipped parser and resolver ('python3 -m weave_quality.guides doctor') from
@@ -2068,7 +2166,7 @@ _doctor_has_managed_projection() {
 # procedures check (wv-cmd-procedures.sh) and the package one below.
 _doctor_projection_stale() {
     local root="$1" config_dir="$2" tmp rel out stale=""
-    tmp=$(mktemp -d) || return 0
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || return 0
     for rel in .claude/skills .agents/skills .codex/weave.json .github/copilot-instructions.md AGENTS.md; do
         [ -e "$root/$rel" ] || continue
         mkdir -p "$tmp/$(dirname "$rel")"
@@ -2111,7 +2209,7 @@ _doctor_package_projections() {
     fi
     stale=$(_doctor_projection_stale "$root" "$config_dir") || return 0
     if [ -n "$stale" ]; then
-        _doctor_record "procedure-projections" "warn" "projection out of date in $(_doctor_projection_agents "$stale") — run: wv init-repo --update (refreshes every adapter surface present)"
+        _doctor_record "procedure-projections" "warn" "projection out of date in $(_doctor_projection_agents "$stale") — run: wv init-repo --update (refreshes the procedure projections present; adapter command entries and hooks change only with --agent)"
     else
         _doctor_record "procedure-projections" "pass" "package procedure projections current"
     fi
@@ -2279,6 +2377,17 @@ _doctor_check_surfaces() {
             _doctor_record "shared surfaces" "warn" "hidden from git by ignore rules, so never shared: $_ss_hidden — add a !<path> exception or git add -f them"
         else
             _doctor_record "shared surfaces" "pass" "every shared Weave surface present is visible to git"
+        fi
+        # 15c. The other side (wv-1ad2ca): machine-local files Weave ignores
+        # that a commit made before the ignore still tracks. Reported with the
+        # remedy, never untracked here (wv-2f9abe).
+        local _lt_files
+        _lt_files=$({ wv_local_harness_tracked "$_ss_root"; wv_runtime_tracked "$_ss_root" || true; } | awk 'NF' | tr '\n' ' ')
+        _lt_files=${_lt_files% }
+        if [ -n "$_lt_files" ]; then
+            _doctor_record "local files tracked" "warn" "machine-local files Weave ignores are still tracked, so every push carries them (per-user harness settings carry one person's permission grants): $_lt_files — untrack them, the files stay on disk: git rm --cached -- $_lt_files && git commit"
+        else
+            _doctor_record "local files tracked" "pass" "no per-user harness or runtime file is tracked"
         fi
     fi
 

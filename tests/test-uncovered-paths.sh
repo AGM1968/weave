@@ -21,7 +21,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WV="$REPO_ROOT/scripts/wv"
 HOOK="$REPO_ROOT/scripts/hooks/pre-commit-weave.sh"
 
-T=$(mktemp -d)
+T=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$T"' EXIT
 export WV_CONFIG_DIR="$T/cfg" WV_AGENT_ID="uncovered-test" WV_REQUIRE_LEARNING=0
 export WV_AUTO_CHECKPOINT=0 WV_NONINTERACTIVE=1 WV_LIB_DIR="$REPO_ROOT/scripts"
@@ -94,6 +94,94 @@ out=$(bash "$HOOK" 2>&1); rc=$?
 check "nothing routed passes" 0 "$rc"
 has "nothing routed: the inert notice speaks" "impact gate inert" "$out"
 hasnt "nothing routed: no second, uncovered-path warning" "no test route covers" "$out"
+
+# Every selected suite names the rules that chose it (wv-2e152e): the probe
+# corpus (wv-89395a) and a reader of the gate log both need the why.
+echo "=== selection reasons ==="
+git reset -q
+printf 'x = 2\n' > src/a.py
+git add src/a.py
+mkdir -p "$T/logs"
+WV_SUITE_LOG="$T/logs/suite_runs.jsonl" bash "$HOOK" >/dev/null 2>&1
+check "the gate record names the rule that selected each suite, as impact does" \
+    '{"tests/test-a.sh":[{"rule":"pattern","match":"src/"}]}' \
+    "$(tail -1 "$T/logs/gate_runs.jsonl" 2>/dev/null | jq -c '.reasons | map_values(map(del(.maps)))')"
+git reset -q
+rm -f src/a.py
+
+# wv-ca2115: a consumer's own suite named tests/run-all.sh runs when its map
+# selects it; the pool once skipped that path as the builder's meta-runner and
+# passed the commit with nothing run.
+echo "=== a suite named tests/run-all.sh ==="
+printf '[map]\nsrc/ = tests/run-all.sh\n' > .weave/test-map.conf
+printf '#!/bin/bash\ntouch "%s/ran-run-all"\nexit 0\n' "$T" > tests/run-all.sh; chmod +x tests/run-all.sh
+git add .weave/test-map.conf tests/run-all.sh && git -c core.hooksPath=/dev/null commit -q -m run-all-map
+printf 'x = 3\n' > src/a.py
+git add src/a.py
+rm -f "$T/ran-run-all"
+bash "$HOOK" >/dev/null 2>&1
+check "the hook admits the commit after running it" "0" "$?"
+check "a selected tests/run-all.sh is run, not skipped as passed" "yes" \
+    "$([ -f "$T/ran-run-all" ] && echo yes || echo no)"
+git reset -q
+rm -f src/a.py
+
+cat > .weave/test-map.conf <<'EOF'
+[map]
+src/a.py = tests/test-row.sh
+src/ = tests/test-a.sh
+lib/*.sh = tests/test-glob.sh
+[scanners]
+tests/test-scan.sh = src/*.py
+[default]
+tests/test-def.sh
+EOF
+files='src/a.py,lib/b.sh,docs.md,tests/test-z.sh,scripts/hooks/x'
+out=$("$WV" impact --suites --files="$files" 2>&1)
+check "every selected suite carries a reason" 'true' \
+    "$(jq -c 'length > 0 and all(.[]; (.reasons | length) > 0)' <<< "$out" 2>&1)"
+check "each rule is named with what it matched" \
+    'tests/test-a.sh pattern:src/
+tests/test-def.sh default:[default]
+tests/test-glob.sh pattern:lib/*.sh
+tests/test-row.sh row:src/a.py
+tests/test-scan.sh scanner:src/*.py
+tests/test-z.sh changed-suite:tests/test-z.sh' \
+    "$(jq -r '.[] | "\(.name) \([.reasons[] | "\(.rule):\(.match)"] | join(","))"' <<< "$out" | sort)"
+check "a map rule names its map by repository path" \
+    '[{"rule":"row","match":"src/a.py","maps":[".weave/test-map.conf"]}]' \
+    "$(jq -c '.[] | select(.name == "tests/test-row.sh") | .reasons' <<< "$out")"
+check "a rule no map holds names no map" 'false' \
+    "$(jq -c '.[] | select(.name == "tests/test-z.sh") | .reasons[0] | has("maps")' <<< "$out")"
+out=$("$WV" impact --suites --files=src/a.py,src/b.py 2>&1)
+check "one rule matching several files is one reason: --routes is the file view" \
+    '[{"rule":"pattern","match":"src/"}]' \
+    "$(jq -c '.[] | select(.name == "tests/test-a.sh") | [.reasons[] | del(.maps)]' <<< "$out")"
+check "declared is read off the reasons: a map rule obliges, a changed suite suggests" \
+    'tests/test-a.sh true|tests/test-z.sh false' \
+    "$("$WV" impact --suites --files=src/a.py,tests/test-z.sh 2>/dev/null \
+        | jq -r '[.[] | select(.name == "tests/test-a.sh" or .name == "tests/test-z.sh")
+                 | "\(.name) \(.declared)"] | sort | join("|")')"
+# wv-e08e5a: a path shaped like Weave's own layout gets no builder naming
+# heuristic in another repository; the declared [default] routes it.
+for f in scripts/lib/helper.sh scripts/hooks/x scripts/cmd/wv-cmd-x.sh scripts/wv; do
+    check "a Weave-shaped path ($f) falls to the declared [default]" \
+        '[{"name":"tests/test-def.sh","declared":true,"rules":["default"]}]' \
+        "$("$WV" impact --suites --files="$f" 2>/dev/null | jq -c 'map({name, declared, rules: [.reasons[].rule]})')"
+done
+out=$("$WV" impact --files=src/a.py --json 2>&1)
+check "impact --files --json (the MCP weave_impact path) carries the same reasons" \
+    "$("$WV" impact --suites --files=src/a.py | jq -c 'map({name, reasons}) | sort_by(.name)')" \
+    "$(jq -c '.affected_suites | map({name, reasons}) | sort_by(.name)' <<< "$out")"
+check "...and on that path no suite's reasons are empty" 'true' \
+    "$(jq -c '.affected_suites | length > 0 and all(.[]; (.reasons | length) > 0)' <<< "$out" 2>&1)"
+git add .weave/test-map.conf && git -c core.hooksPath=/dev/null commit -q -m rich-map
+printf '[map]\nsrc/ = tests/test-a.sh\nsrc/a.py = tests/test-row2.sh\n' > .weave/test-map.conf
+git add .weave/test-map.conf && git -c core.hooksPath=/dev/null commit -q -m second-map
+out=$("$WV" impact --suites --files=src/a.py --map-rev=HEAD --map-rev=HEAD~1 2>&1)
+check "a rule two routed maps both hold is one reason naming both maps" \
+    '[{"rule":"pattern","match":"src/","maps":["HEAD:.weave/test-map.conf","HEAD~1:.weave/test-map.conf"]}]' \
+    "$(jq -c '.[] | select(.name == "tests/test-a.sh") | .reasons' <<< "$out")"
 
 echo ""
 echo "uncovered paths: $pass/$run passed"

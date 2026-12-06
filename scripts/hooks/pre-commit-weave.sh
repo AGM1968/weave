@@ -716,10 +716,16 @@ _pc_gate_pressure0=$(gate_pressure_totals 2>/dev/null)
 _pc_gate_suites=""
 _pc_gate_estimate_ms=""
 _pc_gate_finish() {
-    local rc=$? ms=0 clock=unknown
+    local rc=$? ms=0 clock=unknown reasons=""
     wv_clock_since ms clock "${_pc_gate_c0:-}" "$_pc_gate_k0" 2>/dev/null || clock=unknown
     # Advisory only (wv-1163f5): it reports and never changes the gate's exit.
     ! command -v wv_test_line_advisory >/dev/null 2>&1 || wv_test_line_advisory >&2 || true
+    # Why each suite was selected (wv-2e152e): the whole selection as impact
+    # printed it, deferred and suggested suites included, in a private file
+    # (it grows with the commit, wv-200d36). Best-effort, as the record is;
+    # here in the trap, not the hook body (wv-3ce219).
+    reasons=$(umask 077 && mktemp "${TMPDIR:-/tmp}/wv-gate-reasons.XXXXXX" 2>/dev/null) || reasons=""
+    [ -z "$reasons" ] || jq -c '.suites' <<< "${_pc_selection:-}" > "$reasons" 2>/dev/null || true
     "$WV" test-record gate --gate --exit="$rc" --duration="$ms" --clock="$clock" \
         --execution-mode="${WV_GATE_EXECUTION_MODE:-}" \
         --suite-modes="$(gate_pool_suite_modes "$_pc_gate_suites")" \
@@ -728,12 +734,33 @@ _pc_gate_finish() {
         --lanes="${_GATE_LANES_RUNS:-}" --lanes-ms="${_GATE_LANES_MS:-}" \
         --lanes-started-ms="$([ -z "${_GATE_LANES_T0:-}" ] || _pc_ns_to_ms "$_GATE_LANES_T0" 2>/dev/null)" \
         --pressure-start="$_pc_gate_pressure0" --pressure-end="$(gate_pressure_totals 2>/dev/null)" \
-        --tree="${WV_GATE_TREE:-}" \
+        --tree="${WV_GATE_TREE:-}" ${reasons:+--reasons-file="$reasons"} \
+        ${_GATE_OUTCOMES_FILE:+--outcomes-file="$_GATE_OUTCOMES_FILE"} \
         >/dev/null 2>&1 || true
+    [ -z "$reasons" ] || rm -f "$reasons"
+    [ -z "${_GATE_OUTCOMES_FILE:-}" ] || rm -f "$_GATE_OUTCOMES_FILE"
     wv_gate_hold_release 2>/dev/null || true
     return "$rc"
 }
-[ -n "$_PC_CAND_PATH" ] || _pc_preflight || trap _pc_gate_finish EXIT
+# _pc_gate_arm -- the gate's record: each selected suite's outcome (L0,
+# wv-f8c0ae) goes to a private file the pool appends to, read into the gate
+# record by the EXIT trap. Not exported: a candidate lane's pool records
+# nothing here.
+_pc_gate_arm() {
+    _GATE_OUTCOMES_FILE=$(umask 077 && mktemp "${TMPDIR:-/tmp}/wv-gate-outcomes.XXXXXX" 2>/dev/null) \
+        || _GATE_OUTCOMES_FILE=""
+    trap _pc_gate_finish EXIT
+}
+# _pc_lane_arm -- a candidate lane writes no gate record, but the lane that
+# started it labels the lane by what its pool did (wv-e7456f): its suite
+# outcomes go to a file in the lane's own directory, beside its marks, never
+# into the environment. Always succeeds, so the line below stops there.
+_pc_lane_arm() {
+    _GATE_OUTCOMES_FILE="${_wv_lane_file%/*}/outcomes"
+    : > "$_GATE_OUTCOMES_FILE" 2>/dev/null || _GATE_OUTCOMES_FILE=""
+    return 0
+}
+{ [ -n "$_PC_CAND_PATH" ] && _pc_lane_arm; } || _pc_preflight || _pc_gate_arm
 
 # ── One gate at a time per checkout (wv-c5500d) ── Past the .weave-only and
 # checkpoint exits, so graph-state commits still pass while a push gate runs,
@@ -1058,7 +1085,7 @@ if [ "${#STAGED_PY_FILES[@]}" -gt 0 ] && [ -n "$_PC_LANE_BASE" ] && _pc_declares
             *.py|*.pyi|pyproject.toml|*/pyproject.toml|pyrefly.toml|*/pyrefly.toml)
                 _pc_pyrefly_inputs+=("$_pc_f") ;;
         esac
-    done < <(gate_ls index)
+    done < <(gate_ls_match index '(\.pyi?|(^|/)(pyproject|pyrefly)\.toml)$')  # narrowed before bash reads it (wv-8a9f48)
     wait $! || { rm -rf "$_pc_pyrefly_dir"; _pc_list_failed "files for the pyrefly check"; }
     if ! gate_materialise index "$_pc_pyrefly_dir" "${_pc_pyrefly_inputs[@]}"; then
         rm -rf "$_pc_pyrefly_dir"
@@ -1127,8 +1154,8 @@ if [ "${#STAGED_PY_FILES[@]}" -gt 0 ] || [ -n "$STAGED_QUALITY_RULES" ]; then
         # suite (wv-428a92); outside a lane WV_GATE_SLOTS is unset and the stamp
         # is ignored.
         if ! WV_GATE_SLOT_STAMP="$_pc_pytest_work/slot" \
-            gate_run_bounded "focused pytest" "${WV_GATE_TIMEOUT:-1800}" \
-            env -u WV_CALL_LOG -u WV_GATE_LANE_JOBS -u WV_GATE_SLOTS -u WV_GATE_SLOT_STAMP -u WV_GATE_SLOT_STOP -u WV_SCRATCH_ROOT -u WV_GATE_KEEP_GOING \
+            gate_run_bounded "focused pytest" "$(gate_suite_timeout)" \
+            env -u WV_CALL_LOG -u WV_ATTEMPT_JOURNAL -u WV_HOOK_OBSERVATIONS -u WV_GATE_AUDIT -u WV_GATE_AUDIT_LOG -u WV_GATE_LANE_JOBS -u WV_GATE_SLOTS -u WV_GATE_SLOT_STAMP -u WV_GATE_SLOT_STOP -u WV_SCRATCH_ROOT -u WV_GATE_KEEP_GOING \
             -u GIT_INDEX_FILE -u GIT_DIR -u GIT_WORK_TREE -u GIT_PREFIX -u GIT_COMMON_DIR \
             -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_NAMESPACE \
             "${_pc_pytest_command[@]}"; then
@@ -1290,7 +1317,8 @@ if command -v shellcheck >/dev/null 2>&1; then
         _pc_sc_rcmap() {
             local _p
             local -a _all=()
-            mapfile -d '' -t _all < <(gate_ls "$1")
+            # Only the rc names reach bash; the case below stays the match (wv-8a9f48).
+            mapfile -d '' -t _all < <(gate_ls_match "$1" '(^|/)\.?shellcheckrc$')
             wait $! || _pc_sc_refuse "could not list the frozen $1 for its shellcheck configuration"
             for _p in "${_all[@]}"; do
                 case "/$_p" in
@@ -1742,9 +1770,14 @@ if [ -n "$_pc_files_csv" ]; then
         fi
         # Suites inherit WV_GATE_BASE from gate_freeze: the base a
         # history-sensitive suite judges the candidate against (wv-bab095).
-        # A candidate lane records nothing in the ledger, and reuses a recorded
-        # result only when it leaves the code that runs suites as HEAD has it.
-        if [ -n "$_PC_CAND_PATH" ]; then
+        # A keyed lane records and reuses under the frozen key like the main
+        # pool (wv-0e38a0): the v2 key hashes every invoking file, the backend
+        # and the router as the lane's code has them, scripts/ files from its
+        # tree and an external one from the lane's candidate copy (wv-f098ab),
+        # so its result certifies only the same candidate code on the same
+        # inputs (S2b, wv-7ee8fe). An undeclared external file is not in the
+        # key: its lane records nothing and reuses only as its mark allows.
+        if [ -n "$_PC_CAND_PATH" ] && [ "${_PC_CAND_PATH#scripts/}" = "$_PC_CAND_PATH" ] && ! grep -qx 'keyed=1' "$_wv_cand_file" 2>/dev/null; then
             _pc_pool_record=0
             [ "$_PC_CAND_REUSE" = "1" ] || _pc_pool_reuse=off
         fi
@@ -1787,11 +1820,12 @@ fi
 # (wv-68aeff): the graph commit that closing exists for is graph state and
 # exited above, so what reaches here is substantive and needs a claim in every
 # phase -- another session's closing must not waive ownership.
-_PC_REPO_HASH=$(echo "$REPO_ROOT" | md5sum | cut -c1-8)
-_PC_HOT_ZONE="${WV_HOT_ZONE:-/dev/shm/weave/${_PC_REPO_HASH}}"
+# The zone wv-config.sh resolved; a fixed /dev/shm default named no zone on
+# macOS and missed the /tmp placement on Linux (wv-f0666b).
+_PC_HOT_ZONE="${WV_HOT_ZONE:-}"
 # The phase is this owner's (wv-43d6be); the root file is never read.
 _PC_PHASE_FILE=""
-if command -v resolve_phase_file >/dev/null 2>&1; then _PC_PHASE_FILE=$(resolve_phase_file "$_PC_HOT_ZONE") || true; fi
+if [ -n "$_PC_HOT_ZONE" ] && command -v resolve_phase_file >/dev/null 2>&1; then _PC_PHASE_FILE=$(resolve_phase_file "$_PC_HOT_ZONE") || true; fi
 _PC_PHASE=$( [ -n "$_PC_PHASE_FILE" ] && cat "$_PC_PHASE_FILE" 2>/dev/null || echo "execute")
 
 if [ "$_PC_PHASE" = "closing" ] && [ -z "$_PC_CAND_PATH" ] && ! _pc_preflight; then

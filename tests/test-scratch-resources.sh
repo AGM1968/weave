@@ -5,7 +5,7 @@ export WV_TEST_SUITE=1
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Canonical from the start: the allocator returns physical paths, and macOS
 # TMPDIR (/var/folders) is a symlink to /private/var (wv-e6ca42).
-T=$(mktemp -d); T=$(cd "$T" && pwd -P)
+T=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX"); T=$(cd "$T" && pwd -P)
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/fallback" "$T/explicit root"
 printf 'unrelated\n' > "$T/explicit root/brain.db"

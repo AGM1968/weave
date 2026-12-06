@@ -67,7 +67,7 @@ out=$(unlinked "$CONF" "$NODES")
     bad "every [exempt] entry names a node in the committed graph" "$out"
 
 echo "=== the shell ceiling only steps down ==="
-ceiling=$(sed -n '/^\[thresholds\]/,/^\[/{s/^mccabe_max_sh[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p}' "$CONF")
+ceiling=$(sed -n '/^\[thresholds\]/,/^\[/{s/^mccabe_max_sh[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p;}' "$CONF")  # BSD sed: ';' before '}' (wv-f6b909)
 default=$(grep -oE "'mccabe_max_sh', [0-9]+" "$ROOT/scripts/lib/wv-db.sh" | sed -n 1p | grep -oE '[0-9]+$')
 if [ -z "$ceiling" ]; then
     ok "no repository shell ceiling set; the schema default ($default) applies"

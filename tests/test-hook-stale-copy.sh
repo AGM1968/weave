@@ -51,7 +51,7 @@ HOOKS=(pre-commit prepare-commit-msg)
 # it must not leak into the scenarios below.
 unset WV_HOOK_REEXEC
 
-TEST_DIR=$(mktemp -d)
+TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$TEST_DIR"' EXIT
 
 # A fake wv keeps the real prepare-commit-msg body cheap: no active node, so it

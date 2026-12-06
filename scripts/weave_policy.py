@@ -68,7 +68,11 @@ EMIT_ANCHORS = ("wv_policy_verdict ", "wv_policy_refusal ", "rule=")
 # would be the only judge and its refusal would carry no verdict (wv-957fc8).
 # Every close goes through _done_close, whose SET list is a variable.
 CLOSE_WRITE = re.compile(r"UPDATE\s+nodes\s+SET\b[^;]*\bstatus\s*=\s*'done'", re.IGNORECASE)
-JOURNAL_WRITE = re.compile(r"wv_attempt_emit|wv_policy_verdict|wv_policy_refusal|WV_ATTEMPT_JOURNAL")
+# Naming the journal to clear it (env -u, unset) is the opposite of writing it:
+# the gates clear it before a suite so no suite journals into the user's file
+# (wv-271ba4), and that must not read as a hook that journals.
+JOURNAL_WRITE = re.compile(r"wv_attempt_emit|wv_policy_verdict|wv_policy_refusal"
+                           r"|(?<!-u )(?<!unset )WV_ATTEMPT_JOURNAL")
 FUNCTION_DEF = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{")
 HOOK_FILES = (".claude/hooks/*.sh", "scripts/lib/wv-hook-common.sh", "scripts/lib/wv-pre-tool-use.sh",
               "scripts/lib/wv-lifecycle-end.sh")

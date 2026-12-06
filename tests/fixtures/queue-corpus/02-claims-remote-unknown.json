@@ -1,0 +1,78 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "claims-remote-unknown",
+  "shape": "remote-or-unknown-claims",
+  "summary": "An active node claimed from another host, and a todo node still carrying an old claim; no local process proves either live or dead.",
+  "provenance": {
+    "observed": "2026-09-25",
+    "nodes": [
+      "wv-eb8d26",
+      "wv-f0c908"
+    ],
+    "note": "a claim left on a todo node"
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-26",
+    "basis": "judge panel 180935b26 (docs/findings/judge-queue-labels-s0-2026-11-26) and owner rulings on Q5, Q8"
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    },
+    "live_local_actors": []
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-02001",
+        "text": "task: migrate the index",
+        "status": "active",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "claimed_by": "agent-c"
+        }
+      },
+      {
+        "id": "wv-02002",
+        "text": "task: tighten the timeout",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "claimed_by": "agent-d"
+        }
+      }
+    ],
+    "edges": []
+  },
+  "expected": {
+    "wv-02001": {
+      "disposition": "coordinate",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "reasons": [
+        "claimed_by_other",
+        "claimed_by_other_liveness_unknown"
+      ]
+    },
+    "wv-02002": {
+      "disposition": "coordinate",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "reasons": [
+        "claimed_by_other",
+        "claimed_by_other_liveness_unknown"
+      ]
+    }
+  }
+}

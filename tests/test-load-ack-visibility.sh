@@ -16,7 +16,7 @@ export WV_TEST_SUITE=1  # the user's config.env cannot log this suite's wv calls
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WV="$REPO_ROOT/scripts/wv"
-T=$(mktemp -d)
+T=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$T"' EXIT
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE WV_DB WV_DB_CUSTOM
 export WV_HOT_ZONE="$T/hot" WEAVE_DIR="$T/.weave" WV_PROJECT_DIR="$T" WV_CONFIG_DIR="$T/cfg"

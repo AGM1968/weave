@@ -9,7 +9,7 @@ export WV_TEST_SUITE=1  # the user's config.env cannot log this suite's wv calls
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TOOL="$ROOT/tests/lib/citation-drift-scan.py"
-TMP=$(mktemp -d)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
 pass=0

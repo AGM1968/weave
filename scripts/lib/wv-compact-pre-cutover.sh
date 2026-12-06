@@ -349,7 +349,7 @@ _pc_write_pending() {
 _pc_publish() {
     local manifest_rel="$1" manifest="$_PC_TOP/$1" source entries removed=0 path
     source=$(_pc_manifest_field "$manifest" source_commit)
-    entries=$(mktemp) || return 1
+    entries=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || return 1
     _pc_manifest_entries "$manifest" > "$entries" || { rm -f "$entries"; _pc_fail "manifest unreadable: $manifest_rel"; return 1; }
     # Revalidate the pinned source immediately before removing anything: the
     # lock does not stop raw git, older binaries or another worktree.
@@ -454,7 +454,7 @@ _pc_abort() {
     local source manifest_rel entries
     source=$(_pc_pending_field source_commit)
     manifest_rel=$(_pc_pending_field manifest)
-    entries=$(mktemp) || return 1
+    entries=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || return 1
     if [ -f "$_PC_TOP/$manifest_rel" ]; then
         _pc_manifest_entries "$_PC_TOP/$manifest_rel" > "$entries" || { rm -f "$entries"; _pc_fail "manifest unreadable"; return 1; }
     fi
@@ -488,7 +488,7 @@ _pc_restore() {
     [ -f "$manifest" ] || { _pc_fail "no such manifest: $1"; return 1; }
     source=$(_pc_manifest_field "$manifest" source_commit)
     git -C "$_PC_TOP" cat-file -e "$source^{commit}" 2>/dev/null || { _pc_fail "source commit $source is not in this clone"; return 1; }
-    entries=$(mktemp) || return 1
+    entries=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX") || return 1
     _pc_manifest_entries "$manifest" > "$entries" || { rm -f "$entries"; _pc_fail "manifest unreadable"; return 1; }
     cut -f3 "$entries" | git -C "$_PC_TOP" checkout "$source" --pathspec-from-file=- \
         || { rm -f "$entries"; _pc_fail "checkout from $source failed"; return 1; }
@@ -554,7 +554,16 @@ cmd_compact_pre_cutover() {
     me=$(require_agent_id 2>/dev/null) || me=""
     claims=$(db_query "SELECT COUNT(*) FROM nodes WHERE status='active' AND json_extract(metadata, '\$.claimed_by') IS NOT NULL AND json_extract(metadata, '\$.claimed_by') != '$(sql_escape "$me")';" 2>/dev/null) \
         || { _pc_fail "could not read claims"; return 1; }
-    [ "${claims:-1}" -eq 0 ] 2>/dev/null || { _pc_fail "${claims} node(s) are claimed by other actors; compaction waits until they release them"; return 1; }
+    # compact_waits_for_claims (policy contract): no bypass; the retired age
+    # mode's --force over live claims has no Stage A form (wv-00a3ba).
+    if [ "${claims:-1}" -eq 0 ] 2>/dev/null; then
+        wv_policy_verdict compact_waits_for_claims allow no "" "no other actor holds a claim"
+    else
+        wv_policy_verdict compact_waits_for_claims deny yes "" \
+            "compacting now could delete deltas a claimed agent has not replayed"
+        _pc_fail "${claims} node(s) are claimed by other actors; compaction waits until they release them"
+        return 1
+    fi
     if [ "$mode" != "dry" ] && [ -z "$(_pc_own_claim)" ] && _pc_has_commit_hook; then
         _pc_fail "claim the compaction's node first (wv work <id>): this repository's pre-commit hook refuses a commit without a claim"
         return 1

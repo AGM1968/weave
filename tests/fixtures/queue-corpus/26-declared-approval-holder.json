@@ -1,0 +1,77 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "declared-approval-holder",
+  "shape": "declared-approval-holder",
+  "summary": "The same declared approvals judged for the actor the repository names as approver: nothing blocks it.",
+  "provenance": {
+    "observed": "2026-11-28",
+    "nodes": [
+      "wv-df53b7"
+    ],
+    "note": "the 2026-11-28 review found the top runnable items were owner decisions"
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-28",
+    "basis": "owner approved the S3b labels as proposed (wv-df53b7)"
+  },
+  "observations": {
+    "actor": {
+      "id": "owner-a",
+      "session": "owner-a"
+    }
+  },
+  "repository": {
+    "approvers": {
+      "owner": [
+        "owner-a"
+      ]
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-1a001",
+        "text": "task: settle the scope of the next release",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "task",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "approval": "owner"
+        }
+      },
+      {
+        "id": "wv-1a002",
+        "text": "decision: which licence the binaries ship under",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "decision",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ],
+          "approval": "owner"
+        }
+      }
+    ],
+    "edges": []
+  },
+  "expected": {
+    "wv-1a001": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "orphan",
+      "reasons": []
+    },
+    "wv-1a002": {
+      "disposition": "runnable",
+      "work_class": "decision",
+      "leverage": "orphan",
+      "reasons": []
+    }
+  }
+}

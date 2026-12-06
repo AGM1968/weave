@@ -11,6 +11,10 @@ export WV_CALL_SOURCE=test
 #
 # The same paths must refuse a risk_level outside the contract (wv-c0c51e):
 # wv touch and wv quick stored metadata with neither check.
+#
+# And every path stores priority as the integer the generated column and the
+# readers order by (wv-edfa89): an integer 0-4 as is, "P0".."P4" as its
+# integer, anything else refused.
 set -uo pipefail
 export WV_TEST_SUITE=1  # the user's config.env cannot log this suite's wv calls (wv-6b0f57)
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -73,6 +77,49 @@ before=$(count)
 out=$(w quick "critical via quick" --metadata='{"risk_level":"critical"}' 2>&1); rc=$?
 [ "$rc" != 0 ] && [ "$(count)" = "$before" ] &&
     ok "wv quick refuses risk_level=critical" || bad "wv quick refuses risk_level=critical" "rc=$rc $out"
+
+echo "=== priority is stored as an integer 0-4 ==="
+prio() { sqlite3 "$DB" "SELECT json_type(metadata,'\$.priority') || ':' || json_extract(metadata,'\$.priority') FROM nodes WHERE id='$1';"; }
+out=$(w update "$id" --metadata='{"priority":"P1"}' 2>&1); rc=$?
+[ "$rc" = 0 ] && [ "$(prio "$id")" = "integer:1" ] &&
+    ok "wv update stores P1 as the integer 1" || bad "wv update stores P1 as the integer 1" "rc=$rc $(prio "$id") $out"
+out=$(w update "$id" --metadata='{"priority":3}' 2>&1); rc=$?
+[ "$rc" = 0 ] && [ "$(prio "$id")" = "integer:3" ] &&
+    ok "wv update keeps the integer 3" || bad "wv update keeps the integer 3" "rc=$rc $(prio "$id") $out"
+for v in '"3"' '"p1"' '"P5"' '"high"' 5 -1 true '[1]'; do
+    before=$(meta "$id")
+    out=$(w update "$id" --metadata="{\"priority\":$v}" 2>&1); rc=$?
+    [ "$rc" != 0 ] && [ "$(meta "$id")" = "$before" ] && [[ "$out" == *"P0|P1|P2|P3|P4"* ]] &&
+        ok "wv update refuses priority $v naming the accepted forms" || bad "wv update refuses priority $v naming the accepted forms" "rc=$rc $out"
+done
+out=$(w update "$id" --kind=task --metadata='{"priority":"P4"}' 2>&1); rc=$?
+[ "$rc" = 0 ] && [ "$(prio "$id")" = "integer:4" ] &&
+    ok "wv update --kind with --metadata normalises P4" || bad "wv update --kind with --metadata normalises P4" "rc=$rc $(prio "$id") $out"
+out=$(w update "$id" --metadata='{"priority":null}' 2>&1); rc=$?
+[ "$rc" = 0 ] && [ "$(sqlite3 "$DB" "SELECT json_type(metadata,'\$.priority') IS NULL FROM nodes WHERE id='$id';")" = 1 ] &&
+    ok "a null priority in a patch removes the key" || bad "a null priority in a patch removes the key" "rc=$rc $out"
+out=$(w touch "$id" --metadata='{"priority":"P2"}' 2>&1); rc=$?
+[ "$rc" = 0 ] && [ "$(prio "$id")" = "integer:2" ] &&
+    ok "wv touch stores P2 as the integer 2" || bad "wv touch stores P2 as the integer 2" "rc=$rc $(prio "$id") $out"
+before=$(meta "$id")
+out=$(w touch "$id" --metadata='{"priority":"urgent"}' 2>&1); rc=$?
+[ "$rc" != 0 ] && [ "$(meta "$id")" = "$before" ] &&
+    ok "wv touch refuses priority \"urgent\"" || bad "wv touch refuses priority \"urgent\"" "rc=$rc $out"
+pid=$(w add "priority via add" --standalone --metadata='{"priority":"P0"}' 2>/dev/null | grep -oE 'wv-[a-f0-9]{6}' | sed -n 1p)
+[ -n "$pid" ] && [ "$(prio "$pid")" = "integer:0" ] &&
+    ok "wv add stores P0 as the integer 0" || bad "wv add stores P0 as the integer 0" "id=$pid $( [ -n "$pid" ] && prio "$pid")"
+before=$(count)
+out=$(w add "bad priority via add" --standalone --metadata='{"priority":"P9"}' 2>&1); rc=$?
+[ "$rc" != 0 ] && [ "$(count)" = "$before" ] && [[ "$out" == *"P0|P1|P2|P3|P4"* ]] &&
+    ok "wv add refuses priority P9 and stores nothing" || bad "wv add refuses priority P9 and stores nothing" "rc=$rc $out"
+qout=$(w quick "priority via quick" --metadata='{"priority":"P3"}' 2>&1)
+qid=$(printf '%s' "$qout" | grep -oE 'wv-[a-f0-9]{6}' | sed -n 1p)
+[ -n "$qid" ] && [ "$(prio "$qid")" = "integer:3" ] &&
+    ok "wv quick stores P3 as the integer 3" || bad "wv quick stores P3 as the integer 3" "id=$qid $qout"
+before=$(count)
+out=$(w quick "bad priority via quick" --metadata='{"priority":"3"}' 2>&1); rc=$?
+[ "$rc" != 0 ] && [ "$(count)" = "$before" ] &&
+    ok "wv quick refuses priority \"3\" and stores nothing" || bad "wv quick refuses priority \"3\" and stores nothing" "rc=$rc $out"
 
 echo "=== canonical values still pass ==="
 out=$(w update "$id" --metadata='{"serial_p50_ms":142500,"label":"142.5","ok":true,"none":null}' 2>&1); rc=$?

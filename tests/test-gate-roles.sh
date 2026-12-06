@@ -141,7 +141,7 @@ for _gl_ev in pre-push prepare-commit-msg reference-transaction; do
     has "...since no lane can run it" "$OUT" "changes the $_gl_ev hook (scripts/hooks/$_gl_ev-weave.sh)"
 done
 reset_all
-sed '1a exit 1' scripts/hooks/pre-push-weave.sh > "$T/pp" && cat "$T/pp" > scripts/hooks/pre-push-weave.sh
+awk 'NR == 1 { print; print "exit 1"; next } 1' scripts/hooks/pre-push-weave.sh > "$T/pp" && cat "$T/pp" > scripts/hooks/pre-push-weave.sh
 git add scripts/hooks/pre-push-weave.sh
 gate
 check "the review's pre-push hook that exits at once is refused" "1" "$RC"
@@ -162,7 +162,7 @@ check "relabelling pre-push as pre-commit is refused" "1" "$RC"
 has "...since only the hook a lane runs serves pre-commit" "$OUT" "staged gate role contract ($CONTRACT) is not valid"
 # The review's second step, against a HEAD that already accepted the relabel.
 commit_nohook "relabelled pre-push"
-sed '1a exit 1' scripts/hooks/pre-push-weave.sh > "$T/pp" && cat "$T/pp" > scripts/hooks/pre-push-weave.sh
+awk 'NR == 1 { print; print "exit 1"; next } 1' scripts/hooks/pre-push-weave.sh > "$T/pp" && cat "$T/pp" > scripts/hooks/pre-push-weave.sh
 git add scripts/hooks/pre-push-weave.sh
 gate
 check "...and a HEAD carrying the relabel admits no broken pre-push" "1" "$RC"
@@ -433,7 +433,7 @@ cat > "$T/snip" <<'SHARED_EOF'
 if ! fixture_src_ok; then echo 'fixture: baseline guard refuses BUG' >&2; exit 1; fi
 SHARED_EOF
 into_hook "$T/snip"
-jq --arg p "$HELPER" '.shared = [$p] | .invoking += [$p]' "$CONTRACT" > "$T/c.json"
+jq --arg p "$HELPER" '.shared = [$p] | .invoking = ((.invoking - [$p]) + [$p])' "$CONTRACT" > "$T/c.json"
 cat "$T/c.json" > "$CONTRACT"; commit_nohook "fixture shared role"
 _gl_shared_blob=$(git rev-parse "HEAD:$HELPER")
 fresh "$HELPER"; gate
@@ -572,6 +572,38 @@ gate
 check "an enforcement dependency that does not exist is refused" "1" "$RC"
 has "...as unresolved" "$OUT" "scripts/lib/no-such-file.sh, an enforcement path the index tree does not have (unresolved)"
 
+echo "rule 3 at admission (wv-bb8b9e): a library newly loaded into the hook's shell must be invoking"
+# b6b2adaf5 made a hook library load another one; the suites that would have
+# refused it were not routed by that commit, so admission refuses it itself.
+reset_all
+# A valid shell library, so nothing but rule 3 refuses the commit.
+printf '#!/usr/bin/env bash\n# fixture library\n' > scripts/lib/wv-fixture-newlib.sh
+# shellcheck disable=SC2016  # the library's text, not this suite's expansion
+printf '%s\n' '. "${BASH_SOURCE[0]%/*}/wv-fixture-newlib.sh"' >> scripts/lib/wv-gate-pool.sh
+git add scripts/lib/wv-fixture-newlib.sh scripts/lib/wv-gate-pool.sh
+gate
+check "a hook library that starts loading an undeclared library is refused" "1" "$RC"
+has "...naming the library" "$OUT" "loads scripts/lib/wv-fixture-newlib.sh, which HEAD's gate role contract does not list as invoking"
+jq '.invoking += ["scripts/lib/wv-fixture-newlib.sh"]' "$CONTRACT" > "$T/c.json" && cat "$T/c.json" > "$CONTRACT"; git add "$CONTRACT"
+gate
+check "declaring it in the same commit does not admit it" "1" "$RC"
+
+echo "roles-1 (wv-bff7d1): a changed library the hook's shell loads reruns its lane"
+# HEAD's contract decides whether a changed gate file reruns its suites or
+# shares the protected pass's results. The set is derived from the hook's
+# code, not read from the contract, so a contract that omits one of them
+# shows here as a reused lane, not as a smaller set.
+reset_all
+_gl_libs=$(hook_shell_libs . | grep '^scripts/lib/')
+check "(control) the derivation finds the hook's libraries in the fixture" "1" \
+    "$(grep -cx 'scripts/lib/wv-gate-pool.sh' <<< "$_gl_libs")"
+while IFS= read -r _gl_lib; do fresh "$_gl_lib"; done <<< "$_gl_libs"
+gate
+check "(control) a commit changing every hook library is admitted" "0" "$RC"
+check "...and every one of their lanes reruns its suites, sharing no result" "" \
+    "$(tail -1 "$WV_GATE_LOG" | jq -r --arg want "$_gl_libs" '($want | split("\n")) as $w
+        | ([.lanes[]? | select((.suites_ran // 0) > 0) | .path]) as $rerun
+        | $w - $rerun | join(" ")')"
 
 reset_all
 echo ""

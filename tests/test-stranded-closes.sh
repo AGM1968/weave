@@ -21,7 +21,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WV="$REPO_ROOT/scripts/wv"
 
-T=$(mktemp -d)
+T=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$T"' EXIT
 export WV_CONFIG_DIR="$T/cfg"
 export WV_AGENT_ID="stranded-test"
@@ -46,7 +46,15 @@ use() {
 add_node() { "$WV" add "$1" --force --criteria=c --risks=low 2>&1 | sed -nE 's/^✓ (wv-[a-f0-9]{6}): .*/\1/p' | head -1; }
 close_node() { "$WV" update "$1" --status=done >/dev/null 2>&1; }
 age() { sqlite3 "$WV_HOT_ZONE/brain.db" "UPDATE nodes SET updated_at = datetime('now', '-3 days') WHERE id = '$1';"; }
-commit_graph() { "$WV" sync >/dev/null 2>&1; git add -A .weave >/dev/null 2>&1; git -c core.hooksPath=/dev/null commit -qm "$1" >/dev/null 2>&1; }
+# A step that commits nothing is a fixture failure, never a quiet no-op: the
+# side-branch case once passed on a commit that never landed (wv-218659).
+commit_graph() {
+    local before; before=$(git rev-parse -q --verify HEAD 2>/dev/null || echo none)
+    "$WV" sync >/dev/null 2>&1; git add -A .weave >/dev/null 2>&1
+    git -c core.hooksPath=/dev/null commit -qm "$1" >/dev/null 2>&1
+    [ "$(git rev-parse -q --verify HEAD 2>/dev/null || echo none)" != "$before" ] \
+        || { echo "fixture: '$1' committed nothing"; exit 1; }
+}
 # The run cache keys on HEAD, not on the hot zone's database, so a doctor run
 # after a graph write with no commit would replay the last answer.
 line() { WV_RUN_CACHE=0 "$WV" doctor 2>&1 | grep 'stranded closes' | head -1; }
@@ -60,11 +68,18 @@ expect() {  # expect <message> <command...>
 
 R="$T/repo"; mkdir -p "$R"; use "$R" "$T/hz-main"
 git init -q -b main && git config user.email t@t && git config user.name t && git config commit.gpgsign false
+# The merge setup wv-init-repo gives a repository (install.sh's gitattributes
+# block): the graph projection merges as ours. Without both, git text-merges
+# nodes.jsonl and the side-branch case below tests nothing (wv-218659).
+git config merge.ours.driver true
+printf '%s\n' '.weave/state.sql merge=ours' '.weave/nodes.jsonl merge=ours' \
+    '.weave/edges.jsonl merge=ours' > .gitattributes
 "$WV" init >/dev/null 2>&1
 A=$(add_node "alpha: committed on main")
 B=$(add_node "bravo: session exits uncommitted")
 C=$(add_node "charlie: side branch work")
 D=$(add_node "delta: linked worktree work")
+git add .gitattributes
 commit_graph fixture
 for _id in "$A" "$B" "$C" "$D"; do
     [[ "$_id" =~ ^wv-[0-9a-f]{6}$ ]] || { echo "fixture: a node was not created"; exit 1; }
@@ -89,10 +104,19 @@ git checkout -q -b side
 close_node "$C"; age "$C"; commit_graph "close C on side"
 expect "an old close committed only on a side branch is named" reports "$C"
 git checkout -q main && "$WV" load >/dev/null 2>&1
+# Main's graph moves on too, as it does in use, so the merge changes nodes.jsonl
+# on both sides and merge=ours keeps main's copy. A fast-forward would take the
+# side's file whole, and then main's committed graph does hold the close.
+"$WV" update "$A" --metadata='{"main_moved":true}' >/dev/null 2>&1
+commit_graph "main's graph moves"
 git -c core.hooksPath=/dev/null merge -q --no-edit side >/dev/null 2>&1
+git rev-parse -q --verify HEAD^2 >/dev/null || { echo "fixture: the side merge is not a merge commit"; exit 1; }
 "$WV" load >/dev/null 2>&1
-# nodes.jsonl merges as ours: the merge brings the close as deltas, and main's
-# committed projection shows it once main syncs and commits.
+# The merge brings the close as a delta, and main's committed projection shows
+# it once main syncs and commits. The replayed node_patch carries the changed
+# fields only, so main stamps the close at replay time: let a day pass on main
+# before the close counts as old there (wv-218659).
+age "$C"
 expect "...and still named after the merge alone" reports "$C"
 commit_graph "sync after merging side"
 expect "...until main syncs and commits .weave/" clean

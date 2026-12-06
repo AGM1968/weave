@@ -232,7 +232,7 @@ test_breadcrumbs() {
 
     # Persistence guard: breadcrumbs save must NOT create .weave/ in uninitialized dir
     local uninitialized_dir
-    uninitialized_dir=$(mktemp -d)
+    uninitialized_dir=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     (
         cd "$uninitialized_dir"
         git init -q
@@ -256,7 +256,7 @@ test_breadcrumbs() {
     # wv doctor from outside any git repo must not produce false hook-drift warning
     # (REPO_ROOT==$HOME guard in wv-config.sh prevents WEAVE_DIR=~/.weave → source_hooks_dir=~/.claude/hooks)
     local outside_dir
-    outside_dir=$(mktemp -d)
+    outside_dir=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     local drift_out
     # Without the suite's override: that hot zone belongs to the fixture repo and
     # wv refuses it from anywhere else (wv-5e804e).
@@ -357,12 +357,12 @@ test_breadcrumbs() {
     # developer's real pointer made this red whenever the checkout held an
     # uninstalled edit (wv-755543).
     local boot_adv empty_cfg drift_cfg drift_home
-    empty_cfg=$(mktemp -d)
+    empty_cfg=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     boot_adv=$(WV_CONFIG_DIR="$empty_cfg" "$WV" bootstrap --json 2>/dev/null | jq -c '.advisories' 2>/dev/null)
     assert_equals "[]" "$boot_adv" "bootstrap exposes advisories array; clean when no source-path (consumer-safe no-op)"
     # ...and the same call does report drift when a pointer names a source tree
     # whose installed copies are missing, so the clean case is not vacuous.
-    drift_cfg=$(mktemp -d); drift_home=$(mktemp -d)
+    drift_cfg=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX"); drift_home=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
     mkdir -p "$drift_cfg/src/scripts/cmd"
     echo 'edited' > "$drift_cfg/src/scripts/cmd/wv-cmd-probe.sh"
     printf '%s\n' "$drift_cfg/src" > "$drift_cfg/source-path"
@@ -716,7 +716,9 @@ PYTHONFAKE
         "$BASH" -c 'source "$1"; source "$2"; _bootstrap_python_command' _ \
         "$PROJECT_ROOT/scripts/lib/wv-resolve-runtime.sh" \
         "$PROJECT_ROOT/scripts/cmd/wv-cmd-python.sh")
-    assert_equals "$TEST_DIR/.venv/bin/python3" "$resolved" \
+    # Canonical: the resolver reads the repository's real path, and macOS /tmp
+    # is /private/tmp (wv-e6ca42).
+    assert_equals "$(cd "$TEST_DIR" && pwd -P)/.venv/bin/python3" "$resolved" \
         "Poetry repository uses its existing virtualenv interpreter directly"
 }
 

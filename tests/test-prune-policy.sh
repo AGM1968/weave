@@ -12,7 +12,7 @@ export WV_CALL_SOURCE=test
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 WV="$REPO_ROOT/scripts/wv"
-TEST_DIR=$(mktemp -d)
+TEST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 trap 'rm -rf "$TEST_DIR"' EXIT
 export WV_HOT_ZONE="$TEST_DIR/hot"
 WV_DB="$WV_HOT_ZONE/brain.db"
@@ -153,6 +153,107 @@ q "INSERT INTO tombstones(kind,id,lineage_seq,lineage_actor) VALUES ('node','wv-
 out=$(WV_TOMBSTONE_COMPACTION=1 "$WV" prune --compact-tombstones 2>&1); rc=$?
 check "a watermark below the tombstone keeps it" "1" "$(q "SELECT count(*) FROM tombstones WHERE id='wv-old004';")"
 has "...and says there is nothing to compact" "No tombstone to compact" "$out"
+
+echo "--- the cold tier: the archive holds what prune evicts (wv-9aba8b) ---"
+ARCH="$WEAVE_DIR/archive"
+q "INSERT INTO nodes(id,text,status,metadata,created_at,updated_at) VALUES
+ ('wv-cold01','task(cold): done, with an edge to a live node','done','{}',$OLD,$OLD),
+ ('wv-cold02','task(cold): done, already archived elsewhere','done','{}',$OLD,$OLD);
+INSERT INTO edges(source,target,type,weight) VALUES ('wv-cold01','wv-live00','relates_to',1.0);"
+mkdir -p "$ARCH"
+db_row=$(sqlite3 -json "$WV_DB" "SELECT * FROM nodes WHERE id='wv-cold02';" | jq -c '.[0]')
+printf '%s\n' "$db_row" > "$ARCH/2026-01-01.jsonl"
+out=$("$WV" prune --age=30d 2>&1); rc=$?
+check "prune removes the cold nodes" "0 0" "$(alive wv-cold01) $(alive wv-cold02)"
+check "...the archive holds wv-cold01 with its edge to the live node" "wv-live00" \
+    "$(cat "$ARCH"/*.jsonl | jq -r 'select(.id == "wv-cold01") | .edges[] | select(.source == "wv-cold01") | .target' | head -1)"
+check "...and a row any archive file already holds is not appended again" "1" \
+    "$(cat "$ARCH"/*.jsonl | jq -r 'select(.id == "wv-cold02") | .id' | grep -c .)"
+out=$("$WV" unarchive wv-cold01 --with-edges 2>&1); rc=$?
+check "unarchive --with-edges restores the node" "0 1" "$rc $(alive wv-cold01)"
+check "...and its edge to the live node" "1" "$(q "SELECT count(*) FROM edges WHERE source='wv-cold01' AND target='wv-live00' AND type='relates_to';")"
+check "...and clears both tombstones" "0" "$(q "SELECT count(*) FROM tombstones WHERE id IN ('wv-cold01','wv-cold01:wv-live00:relates_to');")"
+q "INSERT INTO nodes(id,text,status,metadata,created_at,updated_at) VALUES ('wv-cold03','task(cold): the archive cannot be written','done','{}',$OLD,$OLD);"
+# Read-only directory and files: today's file already exists, and a directory
+# without write permission still lets an existing file be appended to.
+chmod a-w "$ARCH"/*.jsonl; chmod 500 "$ARCH"
+out=$("$WV" prune --age=30d 2>&1); rc=$?
+chmod 700 "$ARCH"; chmod u+w "$ARCH"/*.jsonl
+check "prune refuses when the archive cannot be written" "1" "$([ "$rc" -ne 0 ] && echo 1 || echo 0)"
+check "...and evicts nothing: no tombstone without a cold-tier row" "1 0" "$(alive wv-cold03) $(q "SELECT count(*) FROM tombstones WHERE id='wv-cold03';")"
+q "INSERT INTO nodes(id,text,status,metadata,created_at,updated_at) VALUES ('wv-c0de03','task(cold): pruned, then shown','done','{}',$OLD,$OLD);"
+"$WV" prune --age=30d >/dev/null 2>&1
+out=$("$WV" show wv-c0de03 2>&1); rc=$?
+check "wv show of a pruned id still exits 1: the live graph does not hold it" "1" "$rc"
+has "...names who removed it and that the archive holds it" "removed by $WV_AGENT_ID (pruned or deleted), held in the archive" "$out"
+has "...and how to restore it" "wv unarchive wv-c0de03 --with-edges" "$out"
+q "INSERT INTO tombstones(kind,id,lineage_seq,lineage_actor) VALUES ('node','wv-90e999',7,'other-replica');"
+out=$("$WV" show wv-90e999 2>&1); rc=$?
+has "wv show of a tombstoned id with no archive row names the replica and says the content is not here" \
+    "removed by other-replica and its content is not in this graph's archive" "$out"
+printf '%s\n' '{"id":"wv-dup001","text":"older"}' > "$ARCH/2026-01-02.jsonl"
+printf '%s\n' '{"id":"wv-dup001","text":"newer"}' > "$ARCH/2026-01-03.jsonl"
+
+echo "--- a torn archive row: read file by file, refused by name (wv-63bc5f) ---"
+# An interrupted append: the file's final row is cut short with no newline, and
+# the next file's first row is intact. cat across the two fused them.
+printf '%s\n%s' '{"id":"wv-tear01","text":"intact"}' '{"id":"wv-dup001","text":"torn' > "$ARCH/2026-01-04.jsonl"
+printf '%s\n' '{"id":"wv-tear02","text":"first row of the next file"}' > "$ARCH/2026-01-05.jsonl"
+arch_sum() { cat "$ARCH"/*.jsonl | sha256sum; }
+sum0=$(arch_sum)
+out=$("$WV" prune --compact-archive --dry-run 2>&1); rc=$?
+check "--compact-archive --dry-run refuses on a torn row" "1" "$([ "$rc" -ne 0 ] && echo 1 || echo 0)"
+has "...naming file:line" "2026-01-04.jsonl:2" "$out"
+check "...and never reports a count read from it" "0" "$(grep -c 'to 0 row' <<< "$out")"
+has "...it says the row is a torn final row of wv-dup001" "interrupted append (a torn row) of wv-dup001" "$out"
+has "...that the id has intact rows elsewhere" "wv-dup001 has 2 intact row(s) elsewhere" "$out"
+has "...and how to drop it after a backup" "sed -i.bak '\$d' $ARCH/2026-01-04.jsonl" "$out"
+BK0=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
+out=$("$WV" prune --compact-archive --backup="$BK0/archive.tar.gz" 2>&1); rc=$?
+check "--compact-archive refuses on a torn row and leaves the archive unchanged" "1 $sum0" \
+    "$([ "$rc" -ne 0 ] && echo 1 || echo 0) $(arch_sum)"
+rm -rf "$BK0"
+out=$("$WV" unarchive wv-tear02 --dry-run 2>&1); rc=$?
+check "unarchive refuses on a torn row" "1" "$([ "$rc" -ne 0 ] && echo 1 || echo 0)"
+has "...naming file:line, not 'not found'" "2026-01-04.jsonl:2" "$out"
+out=$("$WV" show wv-c0de03 2>&1); rc=$?
+check "wv show of a pruned id with a torn archive still exits 1" "1" "$rc"
+has "...and names the torn row" "2026-01-04.jsonl:2" "$out"
+q "INSERT INTO nodes(id,text,status,metadata,created_at,updated_at) VALUES ('wv-cold04','task(cold): pruned past a torn archive','done','{}',$OLD,$OLD);"
+out=$("$WV" prune --age=30d 2>&1); rc=$?
+check "prune refuses on a torn archive and evicts nothing" "1 1 0" \
+    "$([ "$rc" -ne 0 ] && echo 1 || echo 0) $(alive wv-cold04) $(q "SELECT count(*) FROM tombstones WHERE id='wv-cold04';")"
+sed -i.bak '$d' "$ARCH/2026-01-04.jsonl" && rm "$ARCH/2026-01-04.jsonl.bak"
+out=$("$WV" unarchive wv-tear02 --dry-run 2>&1); rc=$?
+check "with the torn row dropped, the next file's first row reads whole" "0" "$rc"
+# A last row that parses but has no newline: an append must not fuse onto it.
+TODAY_ARCH="$ARCH/$(date +%Y-%m-%d).jsonl"
+printf '%s' '{"id":"wv-nonl01","text":"no newline"}' >> "$TODAY_ARCH"
+q "INSERT INTO nodes(id,text,status,metadata,created_at,updated_at) VALUES ('wv-c01d05','task(cold): pruned after a row without a newline','done','{}',$OLD,$OLD);"
+out=$("$WV" prune --age=30d 2>&1); rc=$?
+check "prune appends after a final row without a newline" "0 0" "$rc $(alive wv-c01d05)"
+check "...and every line of that file parses alone, both ids present" "2" \
+    "$(jq -rR 'fromjson | select(.id == "wv-nonl01" or .id == "wv-c01d05") | .id' "$TODAY_ARCH" | sort -u | grep -c .)"
+q "INSERT INTO nodes(id,text,status,metadata,created_at,updated_at) VALUES ('wv-de1001','task(cold): deleted','todo','{}',$OLD,$OLD);"
+printf '%s' '{"id":"wv-nonl02","text":"no newline"}' >> "$TODAY_ARCH"
+# The status is not checked: this fixture's floor delta stops delete's re-dump
+# of state.sql after the archive row is written; the row is what is tested.
+"$WV" delete wv-de1001 --force --no-gh >/dev/null 2>&1
+check "delete appends its row after a final row without a newline" "2" \
+    "$(jq -rR 'fromjson | select(.id == "wv-nonl02" or .id == "wv-de1001") | .id' "$TODAY_ARCH" | sort -u | grep -c .)"
+
+before_nodes=$(cat "$ARCH"/*.jsonl | jq -r .id | sort -u | grep -c .)
+out=$("$WV" prune --compact-archive 2>&1); rc=$?
+check "--compact-archive refuses without --backup" "1" "$([ "$rc" -ne 0 ] && echo 1 || echo 0)"
+out=$("$WV" prune --compact-archive --backup="$TEST_DIR/inside.tar.gz" 2>&1); rc=$?
+check "...and a backup inside the repository" "1 no" "$([ "$rc" -ne 0 ] && echo 1 || echo 0) $([ -e "$TEST_DIR/inside.tar.gz" ] && echo yes || echo no)"
+BK=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
+out=$("$WV" prune --compact-archive --backup="$BK/archive.tar.gz" 2>&1); rc=$?
+check "--compact-archive keeps one row per node" "0 $before_nodes $before_nodes" \
+    "$rc $(cat "$ARCH"/*.jsonl | grep -c .) $(cat "$ARCH"/*.jsonl | jq -r .id | sort -u | grep -c .)"
+check "...the latest row wins" "newer" "$(cat "$ARCH"/*.jsonl | jq -r 'select(.id == "wv-dup001") | .text')"
+check "...after a backup that reads back with every old file" "1" "$(tar -tzf "$BK/archive.tar.gz" | grep -c '2026-01-02.jsonl')"
+rm -rf "$BK"
 
 echo "Results: $pass/$run passed"
 [ "$pass" -eq "$run" ]

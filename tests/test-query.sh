@@ -154,7 +154,7 @@ populate_nodes() {
 
     # node with metadata field
     META_ID=$("$WV" add "wq-test: node with custom priority" --status=todo \
-        --metadata='{"priority":"high"}' \
+        --metadata='{"priority":1}' \
         2>/dev/null)
     META_ID=${META_ID%%$'\n'*}
 
@@ -312,6 +312,15 @@ assert_contains "$out" "wv-" "--order=oldest returns a result"
 
 out=$("$WV" query "MATCH sqlite" --order=relevance --format=short 2>&1)
 assert_contains "$out" "wv-" "--order=relevance with MATCH returns result"
+
+# wv-f888c5: priority order puts priority 1 ahead of unset (ranked as 2), and an
+# unknown order or format refuses instead of falling back silently.
+first=$("$WV" query status!=done --order=priority --limit=1 --format=short 2>/dev/null)
+assert_equals "$first" "$META_ID" "--order=priority ranks the priority-1 node first (unset = 2)"
+assert_exit_fail "'$WV' query --order=alpha" "--order=alpha (unknown) refuses nonzero"
+assert_exit_fail "'$WV' query --format=ids" "--format=ids (unknown) refuses nonzero"
+out=$("$WV" query --order=alpha 2>&1 || true)
+assert_contains "$out" "valid: recent" "unknown --order names the valid orders"
 
 echo ""
 echo -e "${YELLOW}=== Phase 2 gate: --code separation (wv-e1deb7) ===${NC}"

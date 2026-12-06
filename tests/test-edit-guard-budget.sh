@@ -25,7 +25,7 @@ source "$REPO_ROOT/scripts/lib/wv-resolve-runtime.sh"  # wv_now: BSD date may pr
 REAL_WV="$REPO_ROOT/scripts/wv"
 HOOK="$REPO_ROOT/.claude/hooks/pre-action.sh"
 
-T=$(mktemp -d)
+T=$(mktemp -d "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
 HOLDER=""
 cleanup() { [ -z "$HOLDER" ] || kill "$HOLDER" 2>/dev/null; rm -rf "$T"; }
 trap cleanup EXIT
@@ -47,6 +47,7 @@ mkdir -p "$R/scripts" "$HZ"; chmod 700 "$HZ"
 cat > "$R/scripts/wv" <<EOF
 #!/usr/bin/env bash
 if [ "\${1:-}" = context ]; then
+    printf '%s\n' "\$*" >> "$T/ctx-args"
     case "\$(cat "$T/stall" 2>/dev/null)" in
         sleep) exec sleep 30 ;;
         fail) exit 1 ;;
@@ -90,6 +91,12 @@ echo "--- uncontended ---"
 fresh; guard
 if [ "$RC" -eq 0 ]; then ok "a claimed node, nothing holding the graph: admitted (${MS} ms)"
 else bad "a claimed node, nothing holding the graph: admitted" "rc=$RC $ERR"; fi
+# wv-56d7cc: the guard asks for its own pack, without the discovery and
+# quality blocks it never reads (2.9 s of a 4.2 s cold pack).
+case "$(tail -1 "$T/ctx-args" 2>/dev/null)" in
+    *"--mode=guard"*) ok "the guard asks wv context for the guard pack" ;;
+    *) bad "the guard asks wv context for the guard pack" "$(cat "$T/ctx-args" 2>/dev/null)" ;;
+esac
 
 echo "--- the schema lock held (wv list waits on it) ---"
 fresh; hold_schema_lock
@@ -123,6 +130,9 @@ WV_PTU_WAIT_BUDGET_MS=2000 guard
 if [ "$RC" -eq 2 ] && [ "$MS" -lt 3500 ]; then ok "a context call still waiting at the budget: refused (${MS} ms)"
 else bad "a context call still waiting at the budget: refused" "rc=$RC ms=$MS $ERR"; fi
 case "$ERR" in *"in time: wv context"*) ok "...naming wv context" ;; *) bad "...naming wv context" "$ERR" ;; esac
+# wv-56d7cc: nothing held the graph here, so the text may not say something did.
+case "$ERR" in *"the guard cannot tell which"*) ok "...without claiming a lock holder it did not see" ;;
+    *) bad "...without claiming a lock holder it did not see" "$ERR" ;; esac
 
 fresh; echo fail > "$T/stall"; guard
 if [ "$RC" -eq 2 ]; then ok "a context call that fails: refused (exit 2), not a host error that admits it"

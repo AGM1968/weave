@@ -1,0 +1,130 @@
+{
+  "schema": "weave.queue-corpus.v1",
+  "id": "ordered-plans",
+  "shape": "ordered-plans-one-epic",
+  "summary": "Two open plans under one epic joined by a blocks edge are an agreed order, not competing plans; the decision under the same epic carries no caveat.",
+  "provenance": {
+    "observed": "2026-11-27",
+    "nodes": [
+      "wv-7feebb"
+    ],
+    "note": "wv-7feebb: an agreed order is enforced as blocks edges. Live (2026-11-27): open plans attach to epics by implements and blocks; 8 open plan-to-plan blocks edges order plans."
+  },
+  "review": {
+    "state": "owner-reviewed",
+    "by": "owner",
+    "at": "2026-11-27",
+    "basis": "owner ruling 2026-11-27 on the competing-plans rule (wv-202a30)"
+  },
+  "observations": {
+    "actor": {
+      "id": "agent-a",
+      "host": "host-a"
+    }
+  },
+  "graph": {
+    "nodes": [
+      {
+        "id": "wv-17001",
+        "text": "epic: gate latency",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "epic",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-17002",
+        "text": "plan: first the selection fixes",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "plan",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-17003",
+        "text": "plan: then the lane split",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "plan",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      },
+      {
+        "id": "wv-17004",
+        "text": "decision: the latency target",
+        "status": "todo",
+        "metadata": {
+          "node_kind": "decision",
+          "done_criteria": [
+            "criterion 1",
+            "criterion 2"
+          ]
+        }
+      }
+    ],
+    "edges": [
+      {
+        "source": "wv-17002",
+        "target": "wv-17001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-17003",
+        "target": "wv-17001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-17004",
+        "target": "wv-17001",
+        "type": "implements"
+      },
+      {
+        "source": "wv-17002",
+        "target": "wv-17003",
+        "type": "blocks"
+      }
+    ]
+  },
+  "expected": {
+    "wv-17001": {
+      "disposition": "container",
+      "work_class": "unknown",
+      "leverage": "container",
+      "reasons": [
+        "container_has_open_children"
+      ]
+    },
+    "wv-17002": {
+      "disposition": "runnable",
+      "work_class": "unknown",
+      "leverage": "unblocker",
+      "reasons": [
+        "directly_unblocks"
+      ]
+    },
+    "wv-17003": {
+      "disposition": "blocked",
+      "work_class": "unknown",
+      "leverage": "leaf",
+      "reasons": [
+        "formal_blocker"
+      ]
+    },
+    "wv-17004": {
+      "disposition": "runnable",
+      "work_class": "decision",
+      "leverage": "leaf"
+    }
+  }
+}

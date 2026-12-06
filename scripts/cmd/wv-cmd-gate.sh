@@ -379,7 +379,7 @@ _scaffold_test_map() {
 # A `* = suite` line, or suites listed under a [default] section, run when no
 # other key matches a file — so the gate fails *safe* (runs a broad suite)
 # instead of *open* (runs nothing). Per-file precedence:
-#   union(exact, matching glob/prefix) > naming heuristic > [default].
+#   union(exact, matching glob/prefix) > [default].
 # Unioning explicit matches means a specific row cannot remove a broader suite.
 # A file matching nothing (and no [default]) makes the pre-commit gate inert
 # for it and now prints a one-line notice rather than passing silently.
@@ -696,6 +696,9 @@ _durable_log_writable() {
 # repo-relative paths + outcome metadata — never file content, env, or secrets —
 # and `repo` is the repository's identity, a basename, so no absolute
 # $HOME/username path leaks (no PII), the same from every worktree (wv-1e4c01).
+# `harness` and `model` (wv-e83476) are two bounded labels from
+# wv_telemetry_identity, not an environment dump: a value outside its shape
+# reads unknown or invalid.
 _suite_log_append() {
     local suite="$1" files="$2" exit_code="$3" duration_ms="$4" sha="$5" estimate_ms="${6:-}"
     local started_ms="${7:-}" ended_ms="${8:-}" clock="${9:-}" tree="${10:-}"
@@ -719,11 +722,14 @@ _suite_log_append() {
     _tree_id_valid "$tree" || tree=""
     local repo=""
     [ -n "${REPO_ROOT:-}" ] && repo=$(_repo_identity "$REPO_ROOT")
+    # harness/model (wv-e83476): wv_telemetry_identity is their one definition.
+    declare -F wv_telemetry_identity >/dev/null && wv_telemetry_identity
     # phase/gate_id (wv-ffda33) come from the gate that ran the suite, so one
     # gate's runs can be grouped exactly instead of guessed from a shared sha.
     jq -cn \
         --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         --arg repo "$repo" \
+        --arg harness "${_WV_TEL_HARNESS:-unknown}" --arg model "${_WV_TEL_MODEL:-unknown}" \
         --arg suite "$suite" \
         --arg files "$files" \
         --argjson exit "$exit_code" \
@@ -736,7 +742,8 @@ _suite_log_append() {
         --argjson started_ms "$started_ms" \
         --argjson ended_ms "$ended_ms" \
         --arg clock "$clock" --arg tree "$tree" \
-        '{ts:$ts, repo:$repo, suite:$suite, files:$files, exit:$exit, duration_ms:$duration_ms, sha:$sha}
+        '{ts:$ts, repo:$repo, suite:$suite, files:$files, exit:$exit, duration_ms:$duration_ms, sha:$sha,
+          harness:$harness, model:$model}
          + (if $tree != "" then {tree:$tree} else {} end)
          + (if $clock != "" then {clock:$clock} else {} end)
          + (if $phase != "" then {phase:$phase} else {} end)
@@ -770,14 +777,16 @@ _gate_log_path() {
 
 # _gate_log_append <phase> <gate_id> <exit> <duration_ms> <estimate_ms> <suites_csv> <sha> [started_ms]
 #                  [suite_modes] [lanes_json] [lanes_ms] [lanes_started_ms]
-#                  [pressure_start] [pressure_end] [clock] [tree]
+#                  [pressure_start] [pressure_end] [clock] [tree] [reasons_file] [outcomes_file]
 # One JSONL line per gate INVOCATION: its wall time, what it ran, what it
 # expected to take, and how it ended. Best-effort like the suite log.
 # started_ms (wv-4666cb) is the gate's start in epoch ms, the origin its suites'
 # ended_ms are measured from; absent where unknown. suite_modes ("suite=mode,...")
 # becomes provisioning: {suite: frozen|checkout}, each selected route's mode,
 # which wv analyze gates and wv doctor count (transition rule 5, wv-0ee3f4).
-# lanes_json (wv-3dbc11) is the candidate lanes' [{path, reused, ms, jobs, rc}];
+# lanes_json (wv-3dbc11) is the candidate lanes' [{path, reuse_allowed, ms, jobs,
+# rc}], plus suites_reused and suites_ran when the lane recorded its suite
+# outcomes (wv-e7456f; rows before it carry reused, the reuse mark);
 # with lanes_ms (their wall time) and lanes_started_ms it makes the time after
 # the protected pass attributable: protected_ms = lanes_started_ms - started_ms.
 # A gate that ran no lane carries none of these fields.
@@ -787,14 +796,26 @@ _gate_log_path() {
 # the time some task stalled on CPU or IO during the gate and its share of the
 # gate's wall time. The gate's own parallel suites contend too, so a share is
 # host load including the gate, not interference alone. Absent where either
-# reading is missing or the counters went backwards.
+# reading is missing or the counters went backwards. Readings of
+# "cpu,io,mem_some,mem_full" add mem_some_ms, mem_full_ms and their shares
+# (wv-f59b35), only when both readings carry memory and it did not go back.
 # clock (wv-b17a85) is the clock duration_ms and lanes_ms were measured on.
 # tree (wv-abc855) is the git tree the gate judged: the staged tree for a
 # commit gate, the pushed tip's tree for a push gate; absent where unknown.
+# reasons_file (wv-2e152e) is a file holding the gate's selection as wv impact
+# --suites printed it (an array carrying reasons); it becomes reasons:
+# {suite: [reason]}, the same reasons impact printed, so the log and the
+# router say one thing. Absent where the file is missing or is not such an
+# array.
+# outcomes_file (L0, wv-f8c0ae) holds one "suite<TAB>outcome<TAB>detail" line
+# per selected suite, as the pool wrote them (_pc_outcome): it becomes
+# outcomes: {suite: {outcome, detail}}, the last line for a suite winning.
+# Absent where the file is missing, unreadable or empty.
 _gate_log_append() {
     local phase="$1" gate_id="$2" exit_code="$3" duration_ms="$4" estimate_ms="$5" suites="$6" sha="$7"
     local started_ms="${8:-}" suite_modes="${9:-}" lanes="${10:-}" lanes_ms="${11:-}" lanes_started_ms="${12:-}"
     local pressure_start="${13:-}" pressure_end="${14:-}" pressure=null clock="${15:-}" tree="${16:-}"
+    local reasons_file="${17:-}" outcomes_file="${18:-}"
     _durable_log_writable || return 0
     local log_path; log_path=$(_gate_log_path)
     mkdir -p "$(dirname "$log_path")" 2>/dev/null || return 0
@@ -807,29 +828,48 @@ _gate_log_append() {
     jq -se 'length == 1 and (.[0] | type == "array" and length > 0)' >/dev/null 2>&1 <<< "$lanes" || lanes=null
     _clock_kind_valid "$clock" || clock=""
     _tree_id_valid "$tree" || tree=""
-    if [[ "$pressure_start" =~ ^[0-9]+,[0-9]+$ ]] && [[ "$pressure_end" =~ ^[0-9]+,[0-9]+$ ]]; then
+    if [[ "$pressure_start" =~ ^[0-9]+,[0-9]+(,[0-9]+,[0-9]+)?$ ]] \
+        && [[ "$pressure_end" =~ ^[0-9]+,[0-9]+(,[0-9]+,[0-9]+)?$ ]]; then
         pressure=$(jq -cn --arg s "$pressure_start" --arg e "$pressure_end" --argjson d "$duration_ms" '
             ($s | split(",") | map(tonumber)) as $a | ($e | split(",") | map(tonumber)) as $b
-            | if $b[0] < $a[0] or $b[1] < $a[1] then null
-              else (($b[0] - $a[0]) / 1000 | floor) as $c | (($b[1] - $a[1]) / 1000 | floor) as $i
+            | def ms($k): (($b[$k] - $a[$k]) / 1000 | floor);
+              def share($v): ($v / $d * 1000 | round / 1000);
+              if $b[0] < $a[0] or $b[1] < $a[1] then null
+              else ms(0) as $c | ms(1) as $i
                    | {cpu_some_ms:$c, io_some_ms:$i}
-                     + (if $d > 0 then {cpu_some_share:($c / $d * 1000 | round / 1000),
-                                        io_some_share:($i / $d * 1000 | round / 1000)} else {} end)
+                     + (if $d > 0 then {cpu_some_share:share($c), io_some_share:share($i)} else {} end)
+                     + (if ($a | length) == 4 and ($b | length) == 4 and $b[2] >= $a[2] and $b[3] >= $a[3]
+                        then ms(2) as $m | ms(3) as $f
+                             | {mem_some_ms:$m, mem_full_ms:$f}
+                               + (if $d > 0 then {mem_some_share:share($m), mem_full_share:share($f)} else {} end)
+                        else {} end)
               end') || pressure=null
     fi
+    # The selection grows with the commit, so it is read from its file, never
+    # passed through argv (test-argjson-payload, wv-200d36). One that is
+    # missing, unreadable or not such an array is read as null.
+    [ -n "$reasons_file" ] && [ -f "$reasons_file" ] && [ -r "$reasons_file" ] \
+        && jq -e 'type == "array" and length > 0
+                and all(.[]; type == "object" and (.name | type == "string") and (.reasons | type == "array"))' \
+            "$reasons_file" >/dev/null 2>&1 \
+        || reasons_file=/dev/null
+    [ -n "$outcomes_file" ] && [ -f "$outcomes_file" ] && [ -r "$outcomes_file" ] || outcomes_file=/dev/null
     local repo=""
     [ -n "${REPO_ROOT:-}" ] && repo=$(_repo_identity "$REPO_ROOT")
+    declare -F wv_telemetry_identity >/dev/null && wv_telemetry_identity
     jq -cn \
         --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         --arg repo "$repo" --arg phase "$phase" --arg gate_id "$gate_id" \
+        --arg harness "${_WV_TEL_HARNESS:-unknown}" --arg model "${_WV_TEL_MODEL:-unknown}" \
         --arg execution_mode "${WV_GATE_EXECUTION_MODE:-}" \
         --argjson exit "$exit_code" --argjson duration_ms "$duration_ms" \
         --argjson estimate_ms "$estimate_ms" --arg suites "$suites" --arg sha "$sha" \
         --argjson started_ms "$started_ms" --arg suite_modes "$suite_modes" \
         --argjson lanes "$lanes" --argjson lanes_ms "$lanes_ms" --argjson lanes_started_ms "$lanes_started_ms" \
-        --argjson pressure "$pressure" --arg clock "$clock" --arg tree "$tree" \
+        --argjson pressure "$pressure" --arg clock "$clock" --arg tree "$tree" --slurpfile sel "$reasons_file" --rawfile outc "$outcomes_file" \
         '{ts:$ts, repo:$repo, phase:$phase, gate_id:$gate_id, exit:$exit, duration_ms:$duration_ms,
-          estimate_ms:$estimate_ms, suites:($suites | split(",") | map(select(. != ""))), sha:$sha}
+          estimate_ms:$estimate_ms, suites:($suites | split(",") | map(select(. != ""))), sha:$sha,
+          harness:$harness, model:$model}
          + (if $tree != "" then {tree:$tree} else {} end)
          + (if $clock != "" then {clock:$clock} else {} end)
          + (if $execution_mode != "" then {execution_mode:$execution_mode} else {} end)
@@ -842,7 +882,12 @@ _gate_log_append() {
               + (if $started_ms != null and $lanes_started_ms >= $started_ms
                  then {protected_ms:($lanes_started_ms - $started_ms)} else {} end)
             else {} end)
-         + (if $pressure != null then {pressure:$pressure} else {} end)' \
+         + (if $pressure != null then {pressure:$pressure} else {} end)
+         + ($outc | split("\n") | map(select(length > 0) | split("\t") | select(length >= 2))
+            | if length > 0 then {outcomes: (map({key: .[0], value: {outcome: .[1], detail: (.[2] // "")}})
+                                   | from_entries)} else {} end)
+         + (if ($sel | length) == 1 then {reasons: ($sel[0] | group_by(.name)
+              | map({key: .[0].name, value: (map(.reasons[]) | unique)}) | from_entries)} else {} end)' \
         >> "$log_path" 2>/dev/null || true
 }
 
@@ -872,6 +917,7 @@ cmd_test_record() {
     local gate_mode=false gate_phase="${WV_GATE_PHASE:-}" gate_id="${WV_GATE_ID:-}" gate_suites="" gate_suite_modes=""
     local start_fps="" start_given=false inputs_key="" started_ms="" ended_ms="" snapshot_plan=""
     local gate_lanes="" gate_lanes_ms="" gate_lanes_started_ms="" gate_pressure_start="" gate_pressure_end="" clock=""
+    local gate_reasons_file="" gate_outcomes_file=""
     # --tree is supplied by the recorder, never read from an inherited
     # WV_GATE_TREE: a suite that records its own runs inside a gate would
     # otherwise stamp the enclosing gate's tree on them (wv-abc855).
@@ -902,13 +948,15 @@ cmd_test_record() {
             --lanes-started-ms=*) gate_lanes_started_ms="${arg#--lanes-started-ms=}" ;;
             --pressure-start=*) gate_pressure_start="${arg#--pressure-start=}" ;;
             --pressure-end=*) gate_pressure_end="${arg#--pressure-end=}" ;;
+            --reasons-file=*) gate_reasons_file="${arg#--reasons-file=}" ;;
+            --outcomes-file=*) gate_outcomes_file="${arg#--outcomes-file=}" ;;
             *) ;;
         esac
     done
 
     if [ -z "$suite" ]; then
         echo "Usage: wv test-record <suite> [--files=a,b] [--exit=N] [--commit=SHA] [--duration=MS] [--estimate=MS] [--started-ms=EPOCH_MS] [--ended-ms=EPOCH_MS] [--clock=KIND] [--tree=TREE_ID]" >&2
-        echo "       wv test-record gate --gate --phase=P --gate-id=ID --exit=N --duration=MS [--estimate=MS] [--suites=a,b] [--started-ms=EPOCH_MS] [--lanes=JSON --lanes-ms=MS --lanes-started-ms=EPOCH_MS] [--pressure-start=CPU_US,IO_US --pressure-end=CPU_US,IO_US] [--clock=KIND] [--tree=TREE_ID]" >&2
+        echo "       wv test-record gate --gate --phase=P --gate-id=ID --exit=N --duration=MS [--estimate=MS] [--suites=a,b] [--started-ms=EPOCH_MS] [--lanes=JSON --lanes-ms=MS --lanes-started-ms=EPOCH_MS] [--pressure-start=CPU_US,IO_US[,MEM_SOME_US,MEM_FULL_US] --pressure-end=...] [--clock=KIND] [--tree=TREE_ID] [--reasons-file=PATH] [--outcomes-file=PATH]" >&2
         return 1
     fi
 
@@ -924,7 +972,7 @@ cmd_test_record() {
         _gate_log_append "${gate_phase:-manual}" "$gate_id" "$exit_code" "$duration_ms" \
             "$estimate_ms" "$gate_suites" "$commit_sha" "$started_ms" "$gate_suite_modes" \
             "$gate_lanes" "$gate_lanes_ms" "$gate_lanes_started_ms" "$gate_pressure_start" "$gate_pressure_end" "$clock" \
-            "$tree"
+            "$tree" "$gate_reasons_file" "$gate_outcomes_file"
         return 0
     fi
 
@@ -975,7 +1023,7 @@ cmd_test_record() {
         observation=$(jq -sec --arg s "$suite" --arg k "$inputs_key" 'if length == 1 then .[0] else error("expected one JSON value") end |
             . as $p | .suites[$s] as $s
             | select($s.identity.context == "prepush" and $s.key == $k
-                and ($k | test("^snapshot-v1:[0-9a-f]{64}$")))
+                and ($k | test("^snapshot-v[12]:[0-9a-f]{64}$")))
             | {tree: $p.tree, base: $p.base, input_base: $s.identity.input_base, key: $k}
             ' "$snapshot_plan" 2>/dev/null) || observation=""
         if [ -n "$observation" ]; then
@@ -1087,7 +1135,7 @@ cmd_test_status() {
             keys=$(jq -ser --arg suites "$suites" 'if length == 1 then .[0] else error("expected one JSON value") end |
                 .suites as $plan | $suites | split(",")[] as $suite
                 | $plan[$suite].key as $key
-                | if ($key | type == "string" and test("^snapshot-v1:[0-9a-f]{64}$"))
+                | if ($key | type == "string" and test("^snapshot-v[12]:[0-9a-f]{64}$"))
                   then [$key, $suite] | @tsv else error("missing frozen suite key") end
                 ' "$snapshot_plan") || return 1
         else

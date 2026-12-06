@@ -70,8 +70,18 @@ h1=$(node "batch one" b1); h2=$(node "batch two" b2); w work "$h1" >/dev/null; w
 counted "wv batch-done" batch-done "$h1" "$h2" --learning="pattern: a fourth heron phrase" --no-gh
 counted "wv sync" sync
 w done "$a" --skip-verification >/dev/null
-counted "wv compact" compact
 counted "wv cutover" cutover --yes
+# Stage A is the only compaction (wv-00a3ba): it reaches its claim gate, the
+# rule's site, only past a committed cutover marker and a clean .weave/, so it
+# runs in a repository of its own with nothing claimed.
+RC="$TMP/compact"; setup_repo "$RC" "$WV"
+(cd "$RC" && export WEAVE_DIR="$RC/.weave" WV_HOT_ZONE="$RC/hot" WV_CONFIG_DIR="$RC/cfg" &&
+    "$WV" add "lineage" --standalone --criteria=c --risks=low && "$WV" sync && "$WV" cutover --yes) </dev/null >/dev/null 2>&1
+git -C "$RC" -c core.hooksPath=/dev/null add .weave >/dev/null 2>&1
+git -C "$RC" -c core.hooksPath=/dev/null commit -qm "cutover" >/dev/null 2>&1
+R_SAVED=$R; R=$RC
+counted "wv compact" compact --pre-cutover --dry-run
+R=$R_SAVED
 counted "wv doctor" doctor
 counted "wv recover" recover
 counted "wv repo-class set" repo-class set owned
