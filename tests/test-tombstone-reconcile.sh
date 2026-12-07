@@ -49,23 +49,6 @@ B=$("$WV" add "tombstone B — survivor" --status=todo | tail -1)
 "$WV" link "$A" "$B" --type=relates_to >/dev/null 2>&1 || true
 "$WV" sync >/dev/null 2>&1
 
-# Snapshot state.sql BEFORE node C exists — this is the "old clone" view.
-cp "$WEAVE_DIR/state.sql" "$TEST_DIR/state.sql.pre-C"
-
-C=$("$WV" add "tombstone C — unrelated, un-replayed work of another agent" --status=todo | tail -1)
-"$WV" sync >/dev/null 2>&1
-[ -n "$(find "$WEAVE_DIR/deltas" -name '*.sql' 2>/dev/null)" ] && ok "creation deltas were emitted to .weave/deltas" \
-    || bad "creation deltas were emitted to .weave/deltas"
-
-# Roll state.sql back so C lives ONLY in its delta file (not the snapshot), and
-# drop C from the live DB too — C is now exactly "another agent's synced-but-not-
-# yet-replayed-here" work.
-cp "$TEST_DIR/state.sql.pre-C" "$WEAVE_DIR/state.sql"
-sqlite3 "$WV_DB" "DELETE FROM nodes WHERE id='$C';"
-# Clear the change tracker so this test-only surgery is not itself emitted as a
-# propagating DELETE delta by the next auto_sync.
-sqlite3 "$WV_DB" "DELETE FROM _warp_changes;" 2>/dev/null || true
-
 # ── 1. wv delete writes a tombstone instead of .weave/.prune_epoch ─────────────
 "$WV" delete "$A" --force --no-gh >/dev/null 2>&1
 [ ! -e "$WEAVE_DIR/.prune_epoch" ] && ok "wv delete does not create .weave/.prune_epoch" \
@@ -80,6 +63,19 @@ edge_tombs=$(sqlite3 "$WV_DB" "SELECT COUNT(*) FROM tombstones WHERE kind='edge'
 # tombstones must be carried in the committed snapshot so a delete travels.
 grep -q "INSERT INTO tombstones" "$WEAVE_DIR/state.sql" && ok "tombstone rows are dumped into state.sql" \
     || bad "tombstone rows are dumped into state.sql"
+
+
+# Another agent's work, made in its own hot zone (the held delta set, wv-d41bea,
+# trusts that a database the writer fence lets dump holds every delta in the
+# catalog, so C must not be faked by deleting a row from the database that
+# emitted it). The snapshot is rolled back so C lives ONLY in its delta file.
+cp "$WEAVE_DIR/state.sql" "$TEST_DIR/state.sql.pre-C"
+WV_HOT_ZONE="$TEST_DIR/hot-other" "$WV" load >/dev/null 2>&1
+C=$(WV_HOT_ZONE="$TEST_DIR/hot-other" "$WV" add "tombstone C — unrelated, un-replayed work of another agent" --status=todo | tail -1)
+WV_HOT_ZONE="$TEST_DIR/hot-other" "$WV" sync >/dev/null 2>&1
+[ -n "$(find "$WEAVE_DIR/deltas" -name '*.sql' 2>/dev/null)" ] && ok "creation deltas were emitted to .weave/deltas" \
+    || bad "creation deltas were emitted to .weave/deltas"
+cp "$TEST_DIR/state.sql.pre-C" "$WEAVE_DIR/state.sql"
 
 # ── 2. fresh reload: delta back-catalog cannot resurrect a tombstoned node ─────
 fresh_reload

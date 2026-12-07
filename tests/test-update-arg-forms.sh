@@ -117,5 +117,29 @@ out=$(printf '%s' "[{\"id\":\"$id\",\"remove-keys\":[\"r4\"],\"status\":\"todo\"
 [ "$rc" = 0 ] && [ -z "$(col "json_extract(metadata,'\$.r4')")" ] && [ "$(col status)" = "todo" ] &&
     ok "bulk-update: remove-keys and status apply together" || bad "bulk-update: remove-keys and status apply together" "rc=$rc $out"
 
+echo "=== an id the live graph lacks is refused, never reported updated (wv-1aed7f) ==="
+# An UPDATE matching no row is not an SQLite error, so every form below once
+# exited 0 with the success line and stored nothing: after a load that missed a
+# node, that was a silently lost write (wv-bb8255).
+absent=wv-0000a1
+nodes() { sqlite3 "$DB" "SELECT COUNT(*) FROM nodes;"; }
+n0=$(nodes); real0=$(col "text||'|'||status||'|'||metadata")
+for form in "--metadata={\"k\":1}" "--status=todo" "--text=t" "--alias=a" "--remove-key=k" "--kind=task"; do
+    out=$(w update "$absent" "$form" 2>&1); rc=$?
+    [ "$rc" != 0 ] && [[ "$out" == *"$absent not found"* ]] && [[ "$out" != *"Updated"* ]] && [ "$(nodes)" = "$n0" ] &&
+        ok "update $form on an absent id fails and writes nothing" || bad "update $form on an absent id fails and writes nothing" "rc=$rc $out"
+done
+out=$(w touch "$absent" --metadata='{"k":1}' 2>&1); rc=$?
+[ "$rc" != 0 ] && [[ "$out" == *"$absent not found"* ]] && [ "$(nodes)" = "$n0" ] &&
+    ok "touch on an absent id fails on stderr and writes nothing" || bad "touch on an absent id fails on stderr and writes nothing" "rc=$rc $out"
+[ "$(col "text||'|'||status||'|'||metadata")" = "$real0" ] &&
+    ok "the real node is untouched by the refused writes" || bad "the real node is untouched by the refused writes"
+out=$(w touch "$id" --metadata='{"touched":1}' 2>&1); rc=$?
+[ "$rc" = 0 ] && [ -z "$out" ] && [ "$(col "json_extract(metadata,'\$.touched')")" = 1 ] &&
+    ok "touch on a live id stays silent and writes" || bad "touch on a live id stays silent and writes" "rc=$rc $out"
+out=$(w update "$absent" --help 2>&1); rc=$?
+[ "$rc" = 0 ] && [[ "$out" == *"Usage"* || "$out" == *"usage"* ]] &&
+    ok "--help still answers for any id" || bad "--help still answers for any id" "rc=$rc $(printf '%s' "$out" | sed -n '1,2p')"
+
 echo "Results: $pass/$run passed"
 [ "$pass" -eq "$run" ]

@@ -154,6 +154,10 @@ cfg_dirs=$(grep -oE '(install_file|install_copy|download_file|curl -sSL) [^ ]*/s
 floor_dirs=$(grep -oE '(install_file|install_copy|download_file|curl -sSL) [^ ]*/scripts/lib/wv-python-floor\.sh"? (-o )?"[^"]*"' "$ROOT/install.sh" \
     | grep -oE '"\$[A-Z_]+/lib/' | sort)
 check "install.sh installs wv-python-floor.sh wherever it installs wv-config.sh" "$cfg_dirs" "$floor_dirs"
+# The same holds for wv-install-source.sh, which wv-config.sh also sources (wv-4aad72).
+isrc_dirs=$(grep -oE '(install_file|install_copy|download_file|curl -sSL) [^ ]*/scripts/lib/wv-install-source\.sh"? (-o )?"[^"]*"' "$ROOT/install.sh" \
+    | grep -oE '"\$[A-Z_]+/lib/' | sort)
+check "install.sh installs wv-install-source.sh wherever it installs wv-config.sh" "$cfg_dirs" "$isrc_dirs"
 cfg_count=$(( $(wc -l <<< "$cfg_dirs") ))  # arithmetic drops BSD wc's padding (wv-2dbe9e)
 [ "$cfg_count" -ge 4 ] && ok "(control) the install sites of wv-config.sh are found ($cfg_count)" \
     || bad "(control) the install sites of wv-config.sh are found" "$cfg_dirs"

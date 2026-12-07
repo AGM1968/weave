@@ -10,7 +10,7 @@
 
 WV_POLICY_SCHEMA="weave.policy-rules.v1"
 WV_POLICY_CONTRACT_VERSION="1.15.0"
-WV_POLICY_IDENTITY="e981762fe05c3f15e03aff5df07f74d968c75044fcc288c95e73cbad8060aced"
+WV_POLICY_IDENTITY="35c52be3934cbe9c0a36cd64061f2d12fee0d67378860d635c5aaaef55b4e0a0"
 
 _wv_policy_applicable() {
     case "${1}:${2-}" in
@@ -21,7 +21,7 @@ _wv_policy_applicable() {
         batch-done) printf %s "close_awaits_human_verification close_children_accounted close_complexity_ceiling close_requires_learning close_requires_quality_evidence close_tests_not_red close_trend_not_deteriorating completion_scope_integrity finding_close_requires_violation_type learning_overlap_advisory"; return 0 ;;
         block) printf %s "block_graph_acyclic"; return 0 ;;
         bulk-update) printf %s "close_children_accounted close_complexity_ceiling close_tests_not_red close_trend_not_deteriorating completion_scope_integrity reopen_requires_explicit_intent"; return 0 ;;
-        compact) printf %s "compact_waits_for_claims"; return 0 ;;
+        compact) printf %s "compact_waits_for_claims compaction_requires_tracked_catalog"; return 0 ;;
         cutover) printf %s "cutover_waits_for_claims"; return 0 ;;
         delete) printf %s "delete_preserves_children"; return 0 ;;
         doctor) printf %s "repository_write_requires_owned"; return 0 ;;

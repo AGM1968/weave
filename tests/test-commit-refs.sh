@@ -644,6 +644,52 @@ assert_contains "$EPIC_COMMITS" "$OWN" "epic close keeps its earlier own commit"
 
 echo ""
 echo "═══════════════════════════════════════════════════════════════════════════"
+echo "Epic aggregation regains a child commit a rebase rewrote"
+echo "═══════════════════════════════════════════════════════════════════════════"
+
+# A close records its SHAs before the push protocol rebases them; the rewritten
+# commit keeps its Weave-ID trailer, but the recorded SHA reaches nothing and
+# the filter dropped it, so the epic lost the child (wv-d4a6a6: the rc21 plan
+# wv-794d53 lacked wv-1aed7f and wv-4aad72). Re-derived from the trailer now.
+setup_repo
+EPIC=$($WV add "epic: rebased child" 2>/dev/null | tail -1)
+CHILD=$($WV add "task: child closed before a rebase" --parent="$EPIC" 2>/dev/null | tail -1)
+SIB=$($WV add "task: sibling" --parent="$EPIC" 2>/dev/null | tail -1)
+echo before > rb.txt
+"${GIT[@]}" add rb.txt
+"${GIT[@]}" commit -qm "work: child
+
+Weave-ID: $CHILD"
+PRE_REBASE=$("${GIT[@]}" rev-parse HEAD)
+sqlite3 "$WV_DB" "UPDATE nodes SET metadata = json_set('{}', '\$.commit', '$PRE_REBASE', '\$.commits', json_array('$PRE_REBASE')) WHERE id='$CHILD';"
+# The rewrite a rebase onto a peer's push makes: same message and trailer, new SHA.
+echo after > rb.txt
+"${GIT[@]}" add rb.txt
+"${GIT[@]}" commit -q --amend --no-edit
+REWRITTEN=$("${GIT[@]}" rev-parse HEAD)
+echo sib > sib.txt
+"${GIT[@]}" add sib.txt
+"${GIT[@]}" commit -qm "work: sibling"
+SIB_SHA=$("${GIT[@]}" rev-parse HEAD)
+"${GIT[@]}" push -q origin main
+"${GIT[@]}" reflog expire --expire=now --all
+sqlite3 "$WV_DB" "UPDATE nodes SET metadata = json_set('{}', '\$.commits', json_array('$SIB_SHA')) WHERE id='$SIB';"
+sqlite3 "$WV_DB" "UPDATE nodes SET metadata = json_set('{}', '\$.commits', json_array()) WHERE id='$EPIC';"
+
+$WV "done" "$SIB" --skip-verification >/dev/null 2>&1 || true
+EPIC_COMMITS=$(sqlite3 "$WV_DB" "SELECT COALESCE(json_extract(metadata,'\$.commits'),'[]') FROM nodes WHERE id='$EPIC';")
+CHILD_COMMITS=$(sqlite3 "$WV_DB" "SELECT COALESCE(json_extract(metadata,'\$.commits'),'[]') FROM nodes WHERE id='$CHILD';")
+assert_contains "$CHILD_COMMITS" "$REWRITTEN" "the child regains its rewritten commit from the Weave-ID trailer"
+assert_equals "absent" "$([[ "$CHILD_COMMITS" == *"$PRE_REBASE"* ]] && echo present || echo absent)" \
+    "...and drops the pre-rebase SHA no ref reaches"
+assert_equals "$REWRITTEN" "$(sqlite3 "$WV_DB" "SELECT json_extract(metadata,'\$.commit') FROM nodes WHERE id='$CHILD';")" \
+    "...with the rewritten commit as its primary ref"
+assert_contains "$EPIC_COMMITS" "$REWRITTEN" "the epic's union holds the child's rewritten commit"
+assert_equals "absent" "$([[ "$EPIC_COMMITS" == *"$PRE_REBASE"* ]] && echo present || echo absent)" \
+    "...and not the pre-rebase SHA"
+
+echo ""
+echo "═══════════════════════════════════════════════════════════════════════════"
 echo "Doctor advisory"
 echo "═══════════════════════════════════════════════════════════════════════════"
 

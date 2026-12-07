@@ -26,22 +26,8 @@ else
     WV_VERSION="1.0.0"  # Fallback
 fi
 
-# wv_install_provenance_file — path to the INSTALL_PROVENANCE of the install
-# actually running, or empty.
-#
-# Shared by wv --version and wv doctor so the two can never describe different
-# installs. The resolution is not just "$WV_LIB_DIR/lib/...": honour WV_LIB_DIR
-# for a RELOCATED install, but not when it points at the source checkout, where
-# WV_LIB_DIR is scripts/ and reading provenance from there would describe the
-# working tree rather than any installed copy.
-wv_install_provenance_file() {
-    local dir="${WV_LIB_DIR:-${HOME}/.local/lib/weave}"
-    if [ -f "$dir/wv" ] || [ -f "$dir/../scripts/wv" ]; then
-        dir="${HOME}/.local/lib/weave"
-    fi
-    [ -f "$dir/lib/INSTALL_PROVENANCE" ] || return 1
-    printf '%s' "$dir/lib/INSTALL_PROVENANCE"
-}
+# wv-install-source.sh (wv-4aad72): which install is running and which clone it came from.
+source "${BASH_SOURCE[0]%/*}/wv-install-source.sh" || { echo "wv: ${BASH_SOURCE[0]%/*}/wv-install-source.sh is missing; reinstall Weave." >&2; exit 1; }
 
 # wv_build_identity — the build this install came from, or empty.
 #
@@ -475,11 +461,11 @@ _wv_drift_cmp() {
 }
 
 _wv_source_drift() {
-    local cfg="${WV_CONFIG_DIR:-$HOME/.config/weave}"
-    local src_pointer="$cfg/source-path"
-    [ -f "$src_pointer" ] || return 1
-    local src_root; src_root=$(cat "$src_pointer" 2>/dev/null || echo "")
-    [ -n "$src_root" ] && [ -d "$src_root/scripts" ] || return 1
+    # A stale pointer is not a source to compare against (wv-4aad72); wv doctor
+    # names it.
+    local cfg="${WV_CONFIG_DIR:-$HOME/.config/weave}" src_root
+    src_root=$(wv_source_root) || return 1
+    [ -d "$src_root/scripts" ] || return 1
     local lib_dir="$HOME/.local/lib/weave"
     local drifted="" src rel installed
     for src in "$src_root/scripts/cmd/"*.sh "$src_root/scripts/lib/"*.sh \

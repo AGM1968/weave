@@ -47,6 +47,66 @@ WV_RETIRED_RUNTIME_IGNORES=(
     ".weave/archive/"
 )
 
+# The largest untracked archive (KiB, after compaction) wv-init-repo lets
+# git start carrying. One clone held 85 MB of never-committed rows; the same
+# rows compacted to 1.9 MB.
+_WV_ARCHIVE_UNIGNORE_MAX_KIB=10240
+
+# wv_archive_unignore_check <repo root> — may wv-init-repo remove the retired
+# '.weave/archive/' line here? (wv-6bed78) Un-ignored, the next git add .weave/
+# (any sync or auto-checkpoint) commits every untracked archive file whole.
+# Returns 0 when nothing untracked is there, or when the untracked archive reads
+# cleanly and is within the bound, compacting it first (latest row per node,
+# with a backup outside the repository) when it holds more rows than nodes.
+# Returns 1, the line to stay, when the archive cannot be read (torn or
+# spliced rows from the pre-rc20 append defect), cannot be compacted, or is
+# still over the bound; nothing in the archive is changed but by a compaction
+# that verified its backup. Explains itself on stdout either way.
+wv_archive_unignore_check() {
+    local root="$1" dir="$1/.weave/archive" f untracked=0 out counts rows nodes kib backup
+    [ -d "$dir" ] || return 0
+    for f in "$dir"/*.jsonl; do
+        [ -f "$f" ] || continue
+        git -C "$root" ls-files --error-unmatch -- "${f#"$root"/}" >/dev/null 2>&1 || untracked=$((untracked + 1))
+    done
+    [ "$untracked" -gt 0 ] || return 0
+    local wv_bin
+    wv_bin=$(command -v wv 2>/dev/null) || wv_bin="$HOME/.local/bin/wv"
+    if [ ! -x "$wv_bin" ]; then
+        echo "kept .weave/archive/ ignored: its $untracked untracked file(s) need wv to be checked, and no wv was found."
+        return 1
+    fi
+    if ! out=$(cd "$root" && "$wv_bin" prune --compact-archive --dry-run 2>&1); then
+        printf '%s\n' "kept .weave/archive/ ignored: its $untracked untracked file(s) cannot be read, so they could not be checked or compacted; nothing was changed." \
+            "$out" \
+            "Repair, then run wv init-repo --update again:" \
+            "  1. back up the archive outside the repository: tar -czf <file outside the repo>.tar.gz -C .weave archive" \
+            "  2. drop each row named above only if its node has an intact row in the archive, and record every drop" \
+            "  3. wv prune --compact-archive --backup=<another file outside the repo>"
+        return 1
+    fi
+    counts=$(printf '%s\n' "$out" | sed -nE 's/.* ([0-9]+) row\(s\), to ([0-9]+) row\(s\).*/\1 \2/p')
+    read -r rows nodes <<< "$counts"
+    if [ -z "${rows:-}" ] || [ -z "${nodes:-}" ]; then
+        printf '%s\n' "kept .weave/archive/ ignored: could not read the archive's row counts from wv prune --compact-archive --dry-run:" "$out"
+        return 1
+    fi
+    if [ "$rows" -gt "$nodes" ]; then
+        backup="${XDG_DATA_HOME:-$HOME/.local/share}/weave/archive-backups/$(basename "$root")-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
+        if ! (umask 077 && mkdir -p "${backup%/*}") || ! out=$(cd "$root" && "$wv_bin" prune --compact-archive --backup="$backup" 2>&1); then
+            printf '%s\n' "kept .weave/archive/ ignored: compacting its $rows row(s) to $nodes failed:" "$out"
+            return 1
+        fi
+        printf '%s\n' "$out"
+    fi
+    kib=$(du -sk "$dir" | cut -f1)
+    if [ "$kib" -gt "$_WV_ARCHIVE_UNIGNORE_MAX_KIB" ]; then
+        printf '%s\n' "kept .weave/archive/ ignored: it is ${kib} KiB with one row per node, over the ${_WV_ARCHIVE_UNIGNORE_MAX_KIB} KiB that git starts carrying unasked; commit it deliberately (git add -f .weave/archive) or prune less."
+        return 1
+    fi
+    return 0
+}
+
 wv_runtime_ignores() {
     printf '%s\n' "${WV_RUNTIME_IGNORES[@]}"
 }

@@ -2,6 +2,44 @@
 
 <!-- markdownlint-disable MD024 -->
 
+## [1.71.0-rc.21] - 2026-12-07
+
+### Upgrading
+
+- Run `wv init-repo --update` in each repository. When `.weave/archive/` is still untracked, it is
+  now checked before the ignore line is removed. An archive with more rows than nodes is compacted,
+  with a backup saved outside the repository. An archive with damaged rows, or one still over 10
+  MiB, keeps the ignore line, and the command prints the steps to repair or commit it.
+- Installing from a release archive over an earlier git-clone install now clears the
+  `~/.config/weave/source-path` that named the old clone and says so. `wv doctor` and
+  `wv self-update` no longer follow a stale pointer to older code.
+- Restart agent sessions after upgrading: the MCP server and hooks load the new version only at
+  session start.
+
+### Changed
+
+- **The graph snapshot records the deltas it holds**, and `wv load` skips a delta it already holds.
+  A node removed from the graph can no longer return from its own creation delta on a fresh clone.
+- **`wv load` refuses a load whose replay would bring back a node the snapshot removed**, and names
+  the ids. Before, a fresh clone could hold pruned nodes that the committed graph did not.
+- **`wv load` names a committed node it leaves out** instead of printing `Loaded`.
+- **`wv load` names a snapshot that claims a node it does not hold.** A node whose rows were removed
+  by hand is reported and is not restored; a removal must be recorded by a tombstone, a catalog
+  delete or a compaction record.
+- **`wv update` and `wv touch` refuse an id the live graph does not hold.** They printed `Updated`
+  and exited 0: a write to a node missing after a load was lost without a word. The MCP
+  `weave_update` tool refuses the same way.
+- **`wv compact --pre-cutover` refuses when git does not track `.weave/deltas/`**, naming the
+  untracked deltas, where it printed `Nothing to retire.` without examining them. With nothing
+  eligible it reports how many deltas it examined.
+
+### Fixed
+
+- A conflict on a node's commit references alone is no longer reported as a lost write on load. The
+  references are rebuilt from git, and an epic regains a child commit a rebase rewrote.
+- The archive reader refuses rows that are not node rows, and the compaction dry-run counts one per
+  row.
+
 ## [1.71.0-rc.20] - 2026-12-05
 
 ### Upgrading
@@ -11,8 +49,8 @@
   `.weave/` commit. If a clone holds a large archive from earlier releases, reduce it to the latest
   row per node with `wv prune --compact-archive --backup=FILE`, where `FILE` is a new `.tar.gz`
   outside the repository; run it with `--dry-run` first.
-- `wv compact` without `--pre-cutover` now refuses and deletes nothing. If a script or scheduled
-  job runs it, remove the call. `WV_DELTA_RETAIN_DAYS` is no longer read.
+- `wv compact` without `--pre-cutover` now refuses and deletes nothing. If a script or scheduled job
+  runs it, remove the call. `WV_DELTA_RETAIN_DAYS` is no longer read.
 - The rc.19 notes said `wv init-repo --update` refreshes every Copilot or Codex surface. It
   refreshes their procedure projections only. A repository set up for Codex before rc.19 still calls
   `./scripts/wv` from `.codex/weave.json`, and from `.codex/hooks.json` if it has one. Run
@@ -41,8 +79,8 @@
 
 ### Fixed
 
-- A command that cannot open the graph now fails with an error. Several reported an empty graph,
-  no nodes and no work, as fact.
+- A command that cannot open the graph now fails with an error. Several reported an empty graph, no
+  nodes and no work, as fact.
 - An archive row that does not parse is named with its file and line, and `wv prune`, `wv unarchive`
   and `wv prune --compact-archive` refuse. For a row cut short by an interrupted write, the message
   says how to drop it after a backup. A dry run used to report such an archive as compacting to zero
@@ -55,9 +93,9 @@
 - A hot zone behind the committed graph no longer overwrites `.weave/state.sql`. A zone last loaded
   weeks earlier could sync over a newer graph, dropping nodes and reopening closed ones. The change
   is kept as a delta, and `wv load` recovers.
-- The context saved before compaction says when a section could not be read. It used to show no
-  work in hand. A session can also end its turn while a declared wait or a test run in the same
-  checkout is still running.
+- The context saved before compaction says when a section could not be read. It used to show no work
+  in hand. A session can also end its turn while a declared wait or a test run in the same checkout
+  is still running.
 - `wv-update` runs the source you name or the one Weave was installed from, never the `install.sh`
   of the repository you are in. The edit hook's `./install.sh` reminder appears only in that source.
 - Priority is stored as an integer 0 to 4 on every write. `P0` to `P4` are accepted, and any other
@@ -951,8 +989,8 @@ neither.
 Causal delta ordering and prose-tooling prerelease. `wv load` now merges deltas by causal lineage
 rather than the wall clock, so a delta replayed from the committed back-catalog cannot revert or
 delete a causally newer row; the Delta v2 CAS op sidecars are written by default and dispatched
-first. Prose tooling reports what a repair sweep and a pattern rule do, and three managed
-rules now record their peer-reviewed corpus support.
+first. Prose tooling reports what a repair sweep and a pattern rule do, and three managed rules now
+record their peer-reviewed corpus support.
 
 ### Added
 
@@ -1107,8 +1145,8 @@ shadows, graph state, and capture artifacts remain excluded from the public `wea
 
 ### Fixed
 
-- The MCP `inspect` scope is read-only: promotion calls that create nodes are refused
-  there and available from the mutation scope instead.
+- The MCP `inspect` scope is read-only: promotion calls that create nodes are refused there and
+  available from the mutation scope instead.
 - Promotion refuses to certify a rule whose bytes are not committed, so a promoted finding cannot
   record provenance that no commit contains.
 - Both installer paths ship the coaching guides, contracts, and pure package; a drifted fallback
@@ -1234,8 +1272,8 @@ release remains frozen; this candidate is distributed from the private source re
 - **`needs_sync` reflects the graph, not the file** — it compared the database file's mtime against
   the sync stamp, and SQLite journals on reads, so merely running `wv ready` bumped the mtime and
   the flag latched true immediately after a successful sync and never cleared. It is now derived
-  from the newest node and edge timestamp: it clears on sync, rises when the graph changes,
-  and is stable across reads.
+  from the newest node and edge timestamp: it clears on sync, rises when the graph changes, and is
+  stable across reads.
 
 - **A rule file with the wrong extension is reported, not ignored**: only `*.yaml` is loaded, so a
   perfectly valid rule saved as `.yml` never ran while `scan`, `list` and `validate` all stayed
@@ -1525,11 +1563,10 @@ version is not a public release.
   checkpoint commit landed `[skip ci]` on top of unpushed real code and both were pushed together,
   which would silently skip CI for the whole push on any repo with push-triggered CI.
 - **`wv done`'s dirty-tree gate scoped to the closing node** — the pre-close gate blocked on any
-  non-`.weave/` dirty file in the repo, not just files the closing node touched, forcing
-  either a misattributed commit under the wrong node or an indefinitely open node. Now scopes to the
-  node's own `touched_files` when available, falling back to the prior strict behavior otherwise.
-  New `wv doctor` advisory (`closed-node-dirt`) surfaces leftover dirt from other work after the
-  fact.
+  non-`.weave/` dirty file in the repo, not just files the closing node touched, forcing either a
+  misattributed commit under the wrong node or an indefinitely open node. Now scopes to the node's
+  own `touched_files` when available, falling back to the prior strict behavior otherwise. New
+  `wv doctor` advisory (`closed-node-dirt`) surfaces leftover dirt from other work after the fact.
 - **Managed pattern-rule resync UX** — the shadow-warning text now names the required follow-up
   (`wv init-repo --update`) instead of leaving a deleted shadowing rule permanently missing; a new
   `wv doctor` advisory (`managed-pattern-completeness`) catches a manifest id resolving in neither
@@ -1672,10 +1709,10 @@ not grant Rust mutation authority or claim cross-machine causal durability.
 - **`resolve_agent_harness` codex/claude tie-break inverted** — when both a Codex marker
   (`CODEX_THREAD_ID`/`CODEX_CI`) and `CLAUDE_CODE_SSE_PORT` were present in the same process, Codex
   won precedence on the theory that Claude's marker leaks into a Codex child process. Observed in
-  practice the other way: a top-level Claude Code session carried a stray Codex marker and
-  got mislabeled `codex-<host>-<user>`, corrupting `claimed_by`/delta provenance and silently
-  dropping GitHub assignee sync (`weave_gh` can't map a harness-prefixed identity back to a login).
-  Claude now wins the claude/codex tie; Copilot (`COPILOT_AGENT=1`, no known leak vector) keeps top
+  practice the other way: a top-level Claude Code session carried a stray Codex marker and got
+  mislabeled `codex-<host>-<user>`, corrupting `claimed_by`/delta provenance and silently dropping
+  GitHub assignee sync (`weave_gh` can't map a harness-prefixed identity back to a login). Claude
+  now wins the claude/codex tie; Copilot (`COPILOT_AGENT=1`, no known leak vector) keeps top
   precedence.
 
 ## [1.70.2] - 2026-07-17
@@ -1769,9 +1806,9 @@ not grant Rust mutation authority or claim cross-machine causal durability.
 - **`install_file`/`download_file` atomic replace** - both now stage to a temp file and rename into
   place instead of deleting the destination before verifying the copy/download succeeded, so a
   failed install no longer leaves a working copy deleted or corrupted.
-- **`pattern-audit` Check 1 `$WV` self-reference** - resolves the checkout running the
-  check instead of `command -v wv`, which previously could scan a different installed binary's
-  dispatch table (false result when auditing a git worktree or historical release tag).
+- **`pattern-audit` Check 1 `$WV` self-reference** - resolves the checkout running the check instead
+  of `command -v wv`, which previously could scan a different installed binary's dispatch table
+  (false result when auditing a git worktree or historical release tag).
 - **Pre-commit install-drift self-heal environment leak** - no longer inherits a caller's exported
   test/dev-isolation variables (e.g. a test suite's `WV_LIB_DIR` override) when shelling out to the
   real `./install.sh`, which previously could redirect a build into the wrong, untracked location.
@@ -2061,9 +2098,9 @@ not grant Rust mutation authority or claim cross-machine causal durability.
   precedence: exact > glob/prefix > naming heuristic > `[default]`. Closes the silent-rot failure
   where unmapped consumer source files committed with zero suite coverage and no signal; the
   pre-commit hook now also prints a one-line notice when staged files match no entry.
-- **Bounded output** — `wv tree` is capped (node cap + truncation line) and
-  `wv audit-pitfalls` defaults to `--only-unaddressed --top=20`, with the MCP `weave_tree`
-  description updated to match. Bounds token-heavy command output that entered agent/MCP context.
+- **Bounded output** — `wv tree` is capped (node cap + truncation line) and `wv audit-pitfalls`
+  defaults to `--only-unaddressed --top=20`, with the MCP `weave_tree` description updated to match.
+  Bounds token-heavy command output that entered agent/MCP context.
 - **Pattern-audit Check 8** — raw `sqlite3` access to `quality.db` is now constrained to blessed
   helper paths, preserving the quality producer/consumer boundary and preventing schema drift in
   incidental probes.
@@ -2076,8 +2113,8 @@ not grant Rust mutation authority or claim cross-machine causal durability.
 - **`wv-init-repo --update` left stale git hooks** — an installed Weave hook whose header wording
   had drifted was mistaken for a custom hook and skipped, leaving `.git/hooks/` stale (flagged by
   `wv doctor` with a manual `install` step). The ownership test now matches any stable Weave
-  signature, so a managed hook is refreshed while a custom hook is preserved. The
-  post-update hint also lists `scripts/hooks/` changes and prints a node-aware commit sequence.
+  signature, so a managed hook is refreshed while a custom hook is preserved. The post-update hint
+  also lists `scripts/hooks/` changes and prints a node-aware commit sequence.
 - **`wv quality` ast_cache.db leaked into nested `.weave/`** — the AST cache is now anchored at the
   git top-level regardless of scan path, so a subdir-scoped scan shares the one root cache instead
   of dropping an untracked, un-ignored `<subdir>/.weave/ast_cache.db`. `wv-init-repo` also seeds a
@@ -2957,10 +2994,10 @@ Onboarding-audit remediation release (docs/findings/AUDIT-2026-06-11-onboarding.
   check (`gh issue view --json state`); close + comment only fires when state is `OPEN`.
 
 - **`wv prune --dry-run` now shows post-dedup candidates** — `--dry-run` returned before the dedup
-  filter ran, showing inflated counts and IDs that would not be pruned on the live path.
-  Moved dedup (read-only archive check) before the dry-run gate; `mkdir -p` deferred until after so
-  dry-run remains side-effect-free. Verified: seeded 5 IDs into today's archive, dry-run count
-  dropped from 42 → 37, all 5 seeded IDs excluded.
+  filter ran, showing inflated counts and IDs that would not be pruned on the live path. Moved dedup
+  (read-only archive check) before the dry-run gate; `mkdir -p` deferred until after so dry-run
+  remains side-effect-free. Verified: seeded 5 IDs into today's archive, dry-run count dropped from
+  42 → 37, all 5 seeded IDs excluded.
 
 - **Hot-zone drift: `WV_PROJECT_DIR` fallback removed from `hot_zone_matches_repo`** — the function
   fell back to `WV_PROJECT_DIR` when no `.repo_root` owner file existed, causing every ownerless hot
@@ -3073,9 +3110,9 @@ Onboarding-audit remediation release (docs/findings/AUDIT-2026-06-11-onboarding.
 ### Added
 
 - **`wv done` / `wv ship` learning summary** — close output now shows which learning fields were
-  saved and the hygiene score: `Learning saved: decision, pattern (hygiene: 3)`. If
-  `--learning` was supplied but nothing was stored (jq failure), emits a warning instead. Makes
-  silent learning loss immediately visible.
+  saved and the hygiene score: `Learning saved: decision, pattern (hygiene: 3)`. If `--learning` was
+  supplied but nothing was stored (jq failure), emits a warning instead. Makes silent learning loss
+  immediately visible.
 
 ### Fixed
 
@@ -3832,10 +3869,9 @@ Onboarding-audit remediation release (docs/findings/AUDIT-2026-06-11-onboarding.
 - **Delta changeset correctness — INSERT/UPDATE split**: `wv_delta_changeset` previously emitted
   `INSERT OR REPLACE` for both INSERT and UPDATE trigger events, silently overwriting all fields on
   any update. UPDATE events now emit `UPDATE nodes SET <changed-fields>` using field-level diff.
-  Only fields that changed appear in the SET clause (NULL-safe `IS NOT` comparison via
-  `rtrim` for trailing commas, no-op guard for identical writes). This is the primary correctness
-  fix for concurrent multi-agent field edits where two agents modify different fields on the same
-  node.
+  Only fields that changed appear in the SET clause (NULL-safe `IS NOT` comparison via `rtrim` for
+  trailing commas, no-op guard for identical writes). This is the primary correctness fix for
+  concurrent multi-agent field edits where two agents modify different fields on the same node.
 - **`_warp_changes` excluded from `dump_state_sql`**: the trigger-tracking table was previously
   included in `state.sql` dumps, causing `wv_delta_has_changes` to return true immediately after
   every fresh `wv load` (phantom change detection). `state.sql` now dumps `nodes` and `edges` only.
@@ -5027,9 +5063,9 @@ within ±2 (BoolOp counting — intentional divergence documented in `docs/CC-ME
   `make lint` (ruff), `make typecheck` (mypy), `make pylint`, `make shellcheck`, `make test`
   (pytest), `make fix` (ruff --fix), `make format` (ruff format).
 - **shellcheck integration** — `.shellcheckrc` suppresses project-wide false positives (SC2155
-  local/assign, SC2034 cross-source variables) with documented rationale. Bugs fixed: SC2064
-  trap expansion in `install.sh`, SC2164 cd without error handling, SC2124 array-to-string, SC2294
-  eval bypass. `make shellcheck` target added.
+  local/assign, SC2034 cross-source variables) with documented rationale. Bugs fixed: SC2064 trap
+  expansion in `install.sh`, SC2164 cd without error handling, SC2124 array-to-string, SC2294 eval
+  bypass. `make shellcheck` target added.
 
 ### Fixed
 
@@ -5486,8 +5522,8 @@ MCP server now exposes 28 tools (was 23). All scope assignments updated. 24/24 M
 
 ### Fixed
 
-- `wv init --force` now wipes DB + state files (previously `CREATE TABLE IF NOT EXISTS` was
-  a no-op on existing data). Preserves `.weave/archive/` (#636)
+- `wv init --force` now wipes DB + state files (previously `CREATE TABLE IF NOT EXISTS` was a no-op
+  on existing data). Preserves `.weave/archive/` (#636)
 - Dedup check on `wv add` relaxed: uses token-based AND matching (2+ significant words >4 chars)
   instead of exact phrase match. Reduces false positives during bulk import (#637)
 - `wv plan --gh` rate limiting: 1-second throttle between GitHub API calls, errors surfaced instead

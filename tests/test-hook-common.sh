@@ -361,6 +361,7 @@ test_pre_action_resolves_installed_libs() {
        "$PROJECT_ROOT"/scripts/lib/wv-validate.sh \
        "$PROJECT_ROOT"/scripts/lib/wv-config.sh \
        "$PROJECT_ROOT"/scripts/lib/wv-python-floor.sh \
+       "$PROJECT_ROOT"/scripts/lib/wv-install-source.sh \
        "$PROJECT_ROOT"/scripts/lib/wv-hook-common.sh \
        "$PROJECT_ROOT"/scripts/lib/wv-resolve-runtime.sh \
        "$PROJECT_ROOT"/scripts/lib/wv-pre-tool-use.sh \
@@ -403,6 +404,7 @@ test_pre_action_falls_through_broken_library() {
        "$PROJECT_ROOT"/scripts/lib/wv-validate.sh \
        "$PROJECT_ROOT"/scripts/lib/wv-config.sh \
        "$PROJECT_ROOT"/scripts/lib/wv-python-floor.sh \
+       "$PROJECT_ROOT"/scripts/lib/wv-install-source.sh \
        "$PROJECT_ROOT"/scripts/lib/wv-hook-common.sh \
        "$PROJECT_ROOT"/scripts/lib/wv-resolve-runtime.sh \
        "$PROJECT_ROOT"/scripts/lib/wv-pre-tool-use.sh \

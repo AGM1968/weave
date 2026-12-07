@@ -671,18 +671,19 @@ cmd_init_repo() {
 # Falls back to wv-update for release-binary users (no local clone).
 # ═══════════════════════════════════════════════════════════════════════════
 cmd_self_update() {
-    local source_path_file="${WV_CONFIG_DIR:-$HOME/.config/weave}/source-path"
-    local wv_update_bin
+    local wv_update_bin src_root src_rc=0
     wv_update_bin=$(command -v wv-update 2>/dev/null || echo "$HOME/.local/bin/wv-update")
 
-    if [ -f "$source_path_file" ]; then
-        local src_root; src_root=$(cat "$source_path_file" 2>/dev/null || echo "")
-        if [ -n "$src_root" ] && [ -f "$src_root/install.sh" ] && \
-           git -C "$src_root" rev-parse --git-dir &>/dev/null 2>&1; then
-            echo "Updating Weave from $src_root..."
-            cd "$src_root" && bash install.sh "$@"
-            return $?
-        fi
+    # A stale pointer names a clone this install no longer came from; running
+    # its install.sh would replace the install with older code (wv-4aad72).
+    src_root=$(wv_source_root) || src_rc=$?
+    if [ "$src_rc" -eq 2 ]; then
+        echo -e "${YELLOW}source-path names ${src_root%%$'\t'*}, but this install came from ${src_root#*$'\t'}; not reinstalling from it${NC}" >&2
+    elif [ "$src_rc" -eq 0 ] && [ -f "$src_root/install.sh" ] && \
+         git -C "$src_root" rev-parse --git-dir &>/dev/null 2>&1; then
+        echo "Updating Weave from $src_root..."
+        cd "$src_root" && bash install.sh "$@"
+        return $?
     fi
 
     # Fallback: use the standalone wv-update binary
@@ -697,11 +698,11 @@ cmd_self_update() {
 # cmd_uninstall — Remove installed wv files via install.sh --uninstall
 # ═══════════════════════════════════════════════════════════════════════════
 cmd_uninstall() {
-    local source_path_file="${WV_CONFIG_DIR:-$HOME/.config/weave}/source-path"
-
-    if [ -f "$source_path_file" ]; then
-        local src_root; src_root=$(cat "$source_path_file" 2>/dev/null || echo "")
-        if [ -n "$src_root" ] && [ -f "$src_root/install.sh" ]; then
+    # Only the clone this install came from knows what it installed; a stale
+    # pointer falls through to the published installer (wv-4aad72).
+    local src_root
+    if src_root=$(wv_source_root); then
+        if [ -f "$src_root/install.sh" ]; then
             bash "$src_root/install.sh" --uninstall "$@"
             return $?
         fi

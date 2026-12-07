@@ -1402,9 +1402,17 @@ fi
 # PostToolUse context only from hookSpecificOutput.additionalContext (wv-09aa6f).
 # The nudge fires only in the recorded install source (wv-3821ec), so record this
 # checkout as that source rather than depend on the operator's own config.
-mkdir -p "$TEST_DIR/potu-cfg"; printf '%s\n' "$PROJECT_ROOT" > "$TEST_DIR/potu-cfg/source-path"
+# The pointer alone is not enough: wv_source_root (wv-4aad72) calls it stale when
+# the running install's INSTALL_PROVENANCE names another source, and with
+# WV_LIB_DIR at scripts/ that provenance is read from $HOME. Give the hook a
+# private HOME whose provenance names this checkout too, or the check passes only
+# where the operator's install came from this exact path (it failed in the
+# build-release --verify projection, wv-70d893).
+mkdir -p "$TEST_DIR/potu-cfg" "$TEST_DIR/potu-home/.local/lib/weave/lib"
+printf '%s\n' "$PROJECT_ROOT" > "$TEST_DIR/potu-cfg/source-path"
+printf 'source_path=%s\n' "$PROJECT_ROOT" > "$TEST_DIR/potu-home/.local/lib/weave/lib/INSTALL_PROVENANCE"
 OUTPUT=$(jq -cn --arg p "$PROJECT_ROOT/scripts/wv" '{tool_name:"Edit",tool_input:{file_path:$p},tool_response:{success:true}}' \
-    | (cd "$PROJECT_ROOT" && WV_CONFIG_DIR="$TEST_DIR/potu-cfg" bash "$HOOKS_DIR/post-edit-lint.sh") 2>/dev/null || true)
+    | (cd "$PROJECT_ROOT" && HOME="$TEST_DIR/potu-home" WV_CONFIG_DIR="$TEST_DIR/potu-cfg" bash "$HOOKS_DIR/post-edit-lint.sh") 2>/dev/null || true)
 assert_contains "$(jq -r '.hookSpecificOutput.additionalContext // empty' <<<"$OUTPUT" 2>/dev/null)" "Edited installed source" \
     "post-edit-lint: the install nudge is hookSpecificOutput.additionalContext"
 

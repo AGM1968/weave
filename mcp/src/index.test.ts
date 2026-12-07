@@ -41,7 +41,16 @@ function fixtureEnv(dir: string, hotZone = join(dir, "hot-zone")): NodeJS.Proces
       ([key]) =>
         !/^(WV_|GIT_|CLAUDE_CODE_|CODEX_)/.test(key) &&
         // AI_AGENT names the harness too (wv-08d7f9).
-        !["WEAVE_DIR", "REPO_ROOT", "POLICY_CACHE", "CLAUDECODE", "COPILOT_AGENT", "COPILOT_CLI", "COPILOT_AGENT_SESSION_ID", "AI_AGENT"].includes(key)
+        ![
+          "WEAVE_DIR",
+          "REPO_ROOT",
+          "POLICY_CACHE",
+          "CLAUDECODE",
+          "COPILOT_AGENT",
+          "COPILOT_CLI",
+          "COPILOT_AGENT_SESSION_ID",
+          "AI_AGENT",
+        ].includes(key)
     )
   );
   return {
@@ -515,7 +524,12 @@ describe("resolveAgentHarness / resolveAgentId cross-harness parity (wv-4d4c96 /
     expect(resolveAgentId()).toMatch(new RegExp(`^copilot-.+-.+-h${h16("e6ffa6a9-f6e4-48e1-88b1-26cb209c229a")}$`));
     setMarkers({ COPILOT_CLI: "1", COPILOT_AGENT_SESSION_ID: "s1", CLAUDECODE: "1" });
     expect(resolveAgentHarness()).toBe("copilot");
-    setMarkers({ COPILOT_CLI: "1", COPILOT_AGENT_SESSION_ID: "s1", CLAUDECODE: "1", AI_AGENT: "claude-code_2-1-318_agent" });
+    setMarkers({
+      COPILOT_CLI: "1",
+      COPILOT_AGENT_SESSION_ID: "s1",
+      CLAUDECODE: "1",
+      AI_AGENT: "claude-code_2-1-318_agent",
+    });
     expect(resolveAgentHarness()).toBe("claude");
     // A COPILOT_AGENT process does not name the Copilot CLI variable.
     setMarkers({ COPILOT_AGENT: "1", COPILOT_AGENT_SESSION_ID: "s1" });
@@ -1182,15 +1196,29 @@ describe("Weave MCP Server", () => {
     });
 
     it("weave_update should update a node", async () => {
+      const id = await createTrackedNode("mcp update target");
+      const response = await client.request("tools/call", {
+        name: "weave_update",
+        arguments: { id, alias: "test-alias" },
+      });
+
+      expect(response.error).toBeUndefined();
+      const result = response.result as { isError?: boolean; content: { text: string }[] };
+      expect(result.isError).not.toBe(true);
+      expect(result.content[0].text).toContain("Updated");
+    });
+
+    // An update keyed by an id the graph lacks once reported "Updated" and
+    // stored nothing (wv-1aed7f); this test asserted that success.
+    it("weave_update refuses an id the graph does not hold", async () => {
       const response = await client.request("tools/call", {
         name: "weave_update",
         arguments: { id: "wv-0000", alias: "test-alias" },
       });
 
-      expect(response.error).toBeUndefined();
-      const result = response.result as { content: { text: string }[] };
-      expect(result.content).toBeDefined();
-      expect(result.content[0].text).toContain("Updated");
+      const result = response.result as { isError?: boolean; content: { text: string }[] };
+      expect(result.content[0].text).toContain("not found");
+      expect(result.content[0].text).not.toContain("Updated");
     });
 
     it("unknown tool should return error", async () => {

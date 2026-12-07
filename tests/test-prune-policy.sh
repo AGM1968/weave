@@ -226,6 +226,26 @@ check "prune refuses on a torn archive and evicts nothing" "1 1 0" \
 sed -i.bak '$d' "$ARCH/2026-01-04.jsonl" && rm "$ARCH/2026-01-04.jsonl.bak"
 out=$("$WV" unarchive wv-tear02 --dry-run 2>&1); rc=$?
 check "with the torn row dropped, the next file's first row reads whole" "0" "$rc"
+
+echo "--- spliced fragments are not node rows (wv-da0640) ---"
+# The three shapes found in a consumer's untracked archive: a key no node row
+# has, an id that is a sentence, and no id at all. Each parses as an object.
+SPL="$ARCH/2026-01-06.jsonl"
+for frag in '{"id":"wv-sp1ce1","text":"t","updatatus":"done"}' '{"id":"wv-this is a sentence","text":"t"}' '{"text":"no id here"}'; do
+    printf '%s\n' "$frag" > "$SPL"
+    out=$("$WV" prune --compact-archive --dry-run 2>&1); rc=$?
+    check "a spliced row refuses the archive read: ${frag:0:40}" "1" "$([ "$rc" -ne 0 ] && echo 1 || echo 0)"
+    has "...naming file:line" "2026-01-06.jsonl:1" "$out"
+done
+has "...and saying what a node row needs" "not a node row" "$out"
+rm -f "$SPL"
+out=$("$WV" prune --compact-archive --dry-run 2>&1); rc=$?
+check "with the fragment gone, the archive reads again" "0" "$rc"
+# Every column of the live nodes table may appear in an archive row (SELECT *).
+cols=$(q "SELECT json_group_array(name) FROM pragma_table_xinfo('nodes');")
+allowed=$(sed -n "s/^WV_ARCHIVE_ROW_KEYS='\(.*\)'\$/\1/p" "$REPO_ROOT/scripts/cmd/wv-cmd-data.sh")
+missing=$(jq -nc --argjson c "$cols" --argjson a "${allowed:-[]}" '$c - $a')
+check "WV_ARCHIVE_ROW_KEYS covers every nodes column" "[]" "$missing"
 # A last row that parses but has no newline: an append must not fuse onto it.
 TODAY_ARCH="$ARCH/$(date +%Y-%m-%d).jsonl"
 printf '%s' '{"id":"wv-nonl01","text":"no newline"}' >> "$TODAY_ARCH"

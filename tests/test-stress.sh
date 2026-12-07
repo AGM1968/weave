@@ -719,8 +719,12 @@ test_corrupt_edges_only() {
     "$WV" link "$id1" "$id2" --type=implements >/dev/null 2>&1
     "$WV" sync >/dev/null 2>&1
 
-    # Corrupt: remove only edges INSERT lines
-    grep -v "INSERT INTO.*edges" "$TEST_DIR/.weave/state.sql" > "$TEST_DIR/.weave/state.sql.tmp"
+    # Corrupt: remove only edges INSERT lines. The held delta set (wv-d41bea)
+    # goes too: a snapshot that records holding the edge's delta is trusted to
+    # hold the edge, and a load skips that delta. One that does not vouch for
+    # it (a pre-held-set snapshot, or a stripped one) is healed by the delta.
+    grep -v "INSERT INTO.*edges" "$TEST_DIR/.weave/state.sql" \
+        | grep -v "^INSERT INTO replay_held VALUES('v[12]:" > "$TEST_DIR/.weave/state.sql.tmp"
     mv "$TEST_DIR/.weave/state.sql.tmp" "$TEST_DIR/.weave/state.sql"
 
     # Load — this used to document a real gap (wv load only checked the nodes

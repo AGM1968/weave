@@ -227,6 +227,18 @@ git -C "$D" -c core.hooksPath=/dev/null add .weave >/dev/null 2>&1
 git -C "$D" -c core.hooksPath=/dev/null commit -qm "cutover" >/dev/null 2>&1
 cell "compacting with no other actor's claim is allowed" compact_waits_for_claims allow - \
     in_repo "$D" "$WV" compact --pre-cutover --dry-run
+cell "compacting a git-tracked delta catalog is allowed" compaction_requires_tracked_catalog allow - \
+    in_repo "$D" "$WV" compact --pre-cutover --dry-run
+# The same Stage A repository with .weave/deltas gitignored (wv-525c3e).
+U=$(repo untracked)
+printf '.weave/deltas/\n' > "$U/.gitignore"
+in_repo "$U" "$WV" add "lineage" --standalone >/dev/null 2>&1
+in_repo "$U" "$WV" sync >/dev/null 2>&1
+in_repo "$U" "$WV" cutover --yes >/dev/null 2>&1
+git -C "$U" -c core.hooksPath=/dev/null add .gitignore .weave >/dev/null 2>&1
+git -C "$U" -c core.hooksPath=/dev/null commit -qm "cutover, untracked deltas" >/dev/null 2>&1
+cell "compacting an untracked delta catalog is denied" compaction_requires_tracked_catalog deny - \
+    in_repo "$U" "$WV" compact --pre-cutover --dry-run
 peer=$(add_in "$D" "peer claim" --standalone)
 in_repo "$D" env WV_AGENT_ID=peer-agent "$WV" work "$peer" >/dev/null 2>&1
 in_repo "$D" "$WV" sync >/dev/null 2>&1

@@ -197,6 +197,9 @@ _pc_candidates() {
         case "/$path/" in */v2/*|*/.staging-*) continue ;; esac
         sql_paths+=("$path"); sql_meta+=("$mode $blob")
     done < <(git -C "$_PC_TOP" ls-tree -r --full-tree "$source" -- "$_PC_REL/deltas")
+    # How many v1 deltas were examined: an empty result is reported with it
+    # (wv-525c3e), so "nothing to retire" says what it looked at.
+    printf '%s\n' "${#sql_paths[@]}" > "$out.examined"
     [ "${#sql_paths[@]}" -gt 0 ] || return 0
     # The loader's own structural signal: line 1 is the lineage header.
     local classified i=0 f _l _s _g head
@@ -228,6 +231,9 @@ _pc_scratch_load() {
         "$SCRIPT_DIR/wv" load >"$side/load.out" 2>"$side/load.err" || rc=$?
     [ "$rc" -eq 0 ] || { _pc_fail "scratch load failed in $side (rc=$rc); see $side/load.err"; return 1; }
     dump_state_sql "$side/hot/brain.db" "$side/durable.sql" || return 1
+    # The held delta set (wv-d41bea) records the catalog itself, so it differs
+    # by exactly the candidates; the graph is what must be equivalent.
+    LC_ALL=C sed -i.bak '/^INSERT INTO replay_held VALUES/d' "$side/durable.sql" && rm -f "$side/durable.sql.bak"
     sqlite3 "$side/hot/brain.db" "SELECT * FROM tombstones ORDER BY 1, 2;" > "$side/tombstones" 2>/dev/null || : > "$side/tombstones"
     wv_lineage_seq_base "$side/hot/brain.db" "$side/.weave/deltas" > "$side/seq_base" || return 1
     # The lost-write report the load printed, one entry per indented line.
@@ -503,12 +509,48 @@ _pc_restore() {
     echo -e "${GREEN}✓${NC} Restored $n file(s) from $source; they are staged. The causal identity changes back when you commit." >&2
 }
 
-# cmd_compact_pre_cutover [--dry-run|--resume|--abort|--restore=MANIFEST]
+# _pc_json STATUS FIELDS -- with --json, the outcome as one JSON line on
+# stdout: {"status":STATUS,FIELDS}. FIELDS is pre-encoded JSON members.
+_pc_json() {
+    [ "${_PC_JSON:-0}" = 1 ] || return 0
+    printf '{"status":"%s"%s}\n' "$1" "${2:+,$2}"
+}
+
+# _pc_untracked_count -- delta files under the catalog git does not track.
+_pc_untracked_count() {
+    git -C "$_PC_TOP" ls-files --others -- "$_PC_REL/deltas" 2>/dev/null \
+        | grep -cE '\.(sql|json)$' || true
+}
+
+# _pc_require_tracked_catalog -- policy rule compaction_requires_tracked_catalog
+# (wv-525c3e, owner 2026-12-06). Candidates come from git ls-tree, so with a
+# catalog git does not track nothing is examined, and "nothing to retire"
+# would be an unexamined zero (I14). Refused, like tombstone compaction there
+# (R-q2 on wv-d41bea): another replica can keep a copy of what is retired.
+_pc_require_tracked_catalog() {
+    if _wv_deltas_tracked; then
+        wv_policy_verdict compaction_requires_tracked_catalog allow no "" "the delta catalog is tracked by git"
+        return 0
+    fi
+    local n
+    n=$(_pc_untracked_count); n=${n:-0}
+    wv_policy_verdict compaction_requires_tracked_catalog deny yes "" \
+        "untracked_catalog: $n delta file(s) under $_PC_REL/deltas are not tracked by git"
+    _pc_fail "untracked_catalog: $n delta file(s) under $_PC_REL/deltas are not tracked by git; nothing changed"
+    echo "  Candidates come from git, so none of them was examined. Track .weave/deltas (remove it from .gitignore and" >&2
+    echo "  commit it), or, once a replica registry exists, compact after a census shows every replica synced (I5)." >&2
+    _pc_json refused "\"reason\":\"untracked_catalog\",\"untracked\":$n,\"changed\":false"
+    return 1
+}
+
+# cmd_compact_pre_cutover [--dry-run|--resume|--abort|--restore=MANIFEST] [--json]
 cmd_compact_pre_cutover() {
     local mode="run" restore=""
+    _PC_JSON=0
     _pc_test_hooks || return 1
     while [ $# -gt 0 ]; do
         case "$1" in
+            --json) _PC_JSON=1 ;;
             --dry-run) mode="dry" ;;
             --resume) mode="resume" ;;
             --abort) mode="abort" ;;
@@ -523,6 +565,9 @@ cmd_compact_pre_cutover() {
     # is GNU-only and on macOS left _PC_REL empty, past this check (wv-e7426f).
     _PC_REL=$(wv_relpath "$_PC_TOP" "$WEAVE_DIR") || { _pc_fail "$WEAVE_DIR is outside the checkout"; return 1; }
     case "$_PC_REL" in ''|..*|/*) _pc_fail "$WEAVE_DIR is outside the checkout"; return 1 ;; esac
+    case "$mode" in
+        run|dry|resume) _pc_require_tracked_catalog || return 1 ;;
+    esac
 
     _pc_take_exclusive || return 1
     case "$mode" in
@@ -598,7 +643,13 @@ _pc_run() {
         echo "Not candidates ($n_listed): header-less v1 deltas added or changed after the marker; the loader skips them, they stay:" >&2
         sed 's/^/    /' "$scratch/listed" >&2
     fi
-    [ "$n_cand" -gt 0 ] || { echo "Nothing to retire." >&2; return 0; }
+    if [ "$n_cand" -eq 0 ]; then
+        local n_exam
+        n_exam=$(cat "$scratch/candidates.tsv.examined" 2>/dev/null) || n_exam=0
+        echo "Nothing to retire: ${n_exam:-0} tracked v1 delta(s) examined, none eligible (already satisfied)." >&2
+        _pc_json already_satisfied "\"examined\":${n_exam:-0},\"candidates\":0"
+        return 0
+    fi
 
     # 3. Equivalence on scratch loads of the source commit.
     _pc_equivalence "$source" "$scratch/candidates.tsv" "$scratch/eq" || return 1
@@ -609,6 +660,7 @@ _pc_run() {
     echo "Identity transition: $before -> $after" >&2
     if [ "$mode" = "dry" ]; then
         echo "Dry run: nothing written." >&2
+        _pc_json dry_run "\"candidates\":$n_cand"
         return 0
     fi
 
@@ -642,5 +694,6 @@ with open(out, "w") as fh:
         || { _pc_fail "could not write the manifest; the pending record stays, run --abort"; return 1; }
 
     # 5-9.
-    _pc_publish "$manifest_rel"
+    _pc_publish "$manifest_rel" || return 1
+    _pc_json retired "\"candidates\":$n_cand,\"manifest\":\"$(wv_json_escape "$manifest_rel")\""
 }

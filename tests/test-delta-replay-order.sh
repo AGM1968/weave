@@ -39,7 +39,13 @@ present() { [ "$(sqlite3 "$WV_DB" "SELECT COUNT(*) FROM nodes WHERE id='$1';" 2>
 val() { sqlite3 "$WV_DB" "SELECT $2 FROM nodes WHERE id='$1';" 2>/dev/null || echo ""; }
 
 "$WV" init >/dev/null 2>&1
+# wv-leg sits in the snapshot at lineage 0, so the headerless delta below
+# updates a node the snapshot holds: a pre-lineage delta that CREATES a node
+# the snapshot lacks is refused by the load (wv-097e17, tests/test-load-unaccounted.sh).
 "$WV" sync >/dev/null 2>&1   # materialise state.sql — cmd_load only replays deltas when it exists
+# Appended to the snapshot, not written through wv: a sync would stamp it with
+# a lineage, and a lineage-0 delta cannot update a row that carries one.
+echo "INSERT INTO nodes(id,text,status,metadata,created_at,updated_at,lineage_seq,lineage_actor) VALUES('wv-leg','seed','todo','{}','2025-12-01 00:00:00','2025-12-01 00:00:00',0,'');" >> "$WEAVE_DIR/state.sql"
 D="$WEAVE_DIR/deltas/2026-01-01"
 mkdir -p "$D"
 
@@ -65,7 +71,7 @@ node_insert wv-leg 0 '' "legacy" > "$D/1000000000-000000-000-legacy-5.sql"
 rm -rf "$WV_HOT_ZONE"; mkdir -p "$WV_HOT_ZONE"
 "$WV" load >/dev/null 2>&1
 
-present wv-leg && ok "headerless legacy delta still replays" || bad "headerless legacy delta was dropped"
+[ "$(val wv-leg text)" = "legacy" ] && ok "headerless legacy delta still replays" || bad "headerless legacy delta was dropped"
 present wv-ord && bad "INSERT+DELETE replayed out of causal order — node resurrected" \
     || ok "INSERT(seq 3) + DELETE(seq 7) replay in lineage order — node gone"
 [ "$(val wv-vw text)" = "NEW" ] && ok "variable-width epochs: higher-lineage write wins" \

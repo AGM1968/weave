@@ -20,7 +20,7 @@
 # dump_state_sql dumps exactly this list, and wv_graph_diff refuses a table it
 # has no comparison for, so a newly exported table cannot be skipped by the
 # comparison the removal procedure relies on (wv-4898f7).
-WV_DURABLE_TABLES=(nodes edges node_files tombstones)
+WV_DURABLE_TABLES=(nodes edges node_files tombstones replay_held)
 
 # wv_replay_clock_sql <schema> — the query wv load's legacy-delta guard reads
 # (wv-875c72): MAX(nodes.updated_at) normalised to epoch seconds. Without a
@@ -112,6 +112,12 @@ UNION ALL SELECT 'differs:        tombstone ' || t.kind || ' ' || t.id || ' (lin
 SQL
             [ -n "$tl" ] && echo "  WHERE $tl;" || echo "  WHERE 0;"
         ;;
+        replay_held)
+            cat <<'SQL'
+SELECT 'only in first:  held ' || id FROM main.replay_held h WHERE NOT EXISTS (SELECT 1 FROM other.replay_held x WHERE x.id = h.id)
+UNION ALL SELECT 'only in second: held ' || id FROM other.replay_held h WHERE NOT EXISTS (SELECT 1 FROM main.replay_held x WHERE x.id = h.id);
+SQL
+        ;;
         *) return 1 ;;
     esac
 }
@@ -163,6 +169,7 @@ _wv_graph_identity_sql() {
         edges) echo "SELECT json_array(source, target, type, weight, context$el) FROM edges ORDER BY source, target, type;" ;;
         node_files) echo "SELECT json_array(node_id, path) FROM node_files ORDER BY node_id, path;" ;;
         tombstones) echo "SELECT json_array(kind, id, lineage_seq, lineage_actor) FROM tombstones ORDER BY kind, id;" ;;
+        replay_held) echo "SELECT json_array(id) FROM replay_held ORDER BY id;" ;;
         *) return 1 ;;
     esac
 }

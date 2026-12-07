@@ -100,6 +100,7 @@ SELECT json_array('node_file', node_id, path)
 FROM node_files ORDER BY node_id, path;
 SELECT json_array('tombstone', kind, id, lineage_seq, lineage_actor)
 FROM tombstones ORDER BY kind, id;
+SELECT json_array('held', id) FROM replay_held ORDER BY id;
 COMMIT;
 SQL
 }

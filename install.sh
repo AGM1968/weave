@@ -781,6 +781,13 @@ for _wv_sk in "${WV_CONFIG_SKILLS[@]}"; do mkdir -p "$CONFIG_DIR/skills/$_wv_sk"
 _WV_INSTALL_SOURCE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if git -C "$_WV_INSTALL_SOURCE" rev-parse --git-dir &>/dev/null 2>&1; then
     echo "$_WV_INSTALL_SOURCE" > "$CONFIG_DIR/source-path"
+elif [ -f "$CONFIG_DIR/source-path" ]; then
+    # Not a clone (a release asset): a pointer left by an earlier clone install
+    # no longer names this install's source. Kept, it made wv self-update run
+    # the old clone's install.sh, a silent downgrade, and drift compare against
+    # old code (wv-4aad72).
+    echo -e "${YELLOW}Clearing source-path (was $(cat "$CONFIG_DIR/source-path" 2>/dev/null)): this install is not from a git clone${NC}"
+    rm -f "$CONFIG_DIR/source-path"
 fi
 
 # Download or copy wv CLI + config
@@ -848,6 +855,7 @@ if [ -f "./scripts/wv" ]; then
     install_file ./scripts/lib/wv-hotzone-migrate.sh "$LIB_DIR/lib/wv-hotzone-migrate.sh"
     install_file ./scripts/lib/wv-bash-guard.sh "$LIB_DIR/lib/wv-bash-guard.sh"
     install_file ./scripts/lib/wv-python-floor.sh "$LIB_DIR/lib/wv-python-floor.sh"
+    install_file ./scripts/lib/wv-install-source.sh "$LIB_DIR/lib/wv-install-source.sh"
     install_file ./scripts/lib/wv-lock.sh "$LIB_DIR/lib/wv-lock.sh"
     install_file ./scripts/lib/VERSION "$LIB_DIR/lib/VERSION"
 
@@ -1056,6 +1064,7 @@ if [ -f "./scripts/wv" ]; then
     install_copy ./scripts/lib/wv-validate.sh "$CONFIG_DIR/lib/wv-validate.sh"
     install_copy ./scripts/lib/wv-config.sh "$CONFIG_DIR/lib/wv-config.sh"
     install_copy ./scripts/lib/wv-python-floor.sh "$CONFIG_DIR/lib/wv-python-floor.sh"  # wv-config.sh sources it
+    install_copy ./scripts/lib/wv-install-source.sh "$CONFIG_DIR/lib/wv-install-source.sh"  # wv-config.sh and the lint hook source it
     install_copy ./scripts/lib/wv-workflow-classes.gen.sh "$CONFIG_DIR/lib/wv-workflow-classes.gen.sh"
     install_copy ./scripts/lib/wv-violation-vocabulary.gen.sh "$CONFIG_DIR/lib/wv-violation-vocabulary.gen.sh"
     install_copy ./scripts/lib/wv-hook-common.sh "$CONFIG_DIR/lib/wv-hook-common.sh"
@@ -1178,6 +1187,7 @@ else
     download_file "$REPO/scripts/lib/wv-hotzone-migrate.sh" "$LIB_DIR/lib/wv-hotzone-migrate.sh"
     download_file "$REPO/scripts/lib/wv-bash-guard.sh" "$LIB_DIR/lib/wv-bash-guard.sh"
     download_file "$REPO/scripts/lib/wv-python-floor.sh" "$LIB_DIR/lib/wv-python-floor.sh"
+    download_file "$REPO/scripts/lib/wv-install-source.sh" "$LIB_DIR/lib/wv-install-source.sh"
     download_file "$REPO/scripts/lib/wv-lock.sh" "$LIB_DIR/lib/wv-lock.sh"
     download_file "$REPO/scripts/lib/VERSION" "$LIB_DIR/lib/VERSION"
     # A remote install has no source checkout, but it must still record WHAT it
@@ -1346,6 +1356,7 @@ else
     curl -sSL "$REPO/scripts/lib/wv-validate.sh" -o "$CONFIG_DIR/lib/wv-validate.sh"
     curl -sSL "$REPO/scripts/lib/wv-config.sh" -o "$CONFIG_DIR/lib/wv-config.sh"
     curl -sSL "$REPO/scripts/lib/wv-python-floor.sh" -o "$CONFIG_DIR/lib/wv-python-floor.sh"  # wv-config.sh sources it
+    curl -sSL "$REPO/scripts/lib/wv-install-source.sh" -o "$CONFIG_DIR/lib/wv-install-source.sh"  # wv-config.sh and the lint hook source it
     # Must land before wv-hook-common.sh sources it; absent here, hooks silently disable classification.
     curl -sSL "$REPO/scripts/lib/wv-workflow-classes.gen.sh" -o "$CONFIG_DIR/lib/wv-workflow-classes.gen.sh"
     curl -sSL "$REPO/scripts/lib/wv-hook-common.sh" -o "$CONFIG_DIR/lib/wv-hook-common.sh"
@@ -2302,6 +2313,15 @@ if [ -f "$GITIGNORE" ]; then
     # line Weave wrote, every other line as it was.
     for _retired in "${WV_RETIRED_RUNTIME_IGNORES[@]}"; do
         if grep -qxF -- "$_retired" "$GITIGNORE"; then
+            # Un-ignored, an untracked archive is committed whole by the next
+            # git add .weave/: check, compact or keep it ignored (wv-6bed78).
+            if [ "$_retired" = ".weave/archive/" ]; then
+                if ! _gi_why=$(wv_archive_unignore_check "$REPO_ROOT"); then
+                    echo -e "  ${YELLOW}⚠${NC} .gitignore: $_gi_why" | sed '2,$s/^/      /'
+                    continue
+                fi
+                [ -z "$_gi_why" ] || echo "$_gi_why" | sed 's/^/      /'
+            fi
             _gi_tmp=$(mktemp "${TMPDIR:-/tmp}/tmp.XXXXXXXXXX")
             awk -v r="$_retired" '$0 != r' "$GITIGNORE" > "$_gi_tmp" && cat "$_gi_tmp" > "$GITIGNORE"
             rm -f "$_gi_tmp"

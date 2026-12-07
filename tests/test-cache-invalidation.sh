@@ -547,8 +547,11 @@ test_guard_pack_reuses_only_a_fresh_richer_pack() {
     a=$("$WV" add "Guard node A" --force 2>/dev/null | grep -oE 'wv-[0-9a-f]{6}' | sed -n 1p)
     b=$("$WV" add "Guard node B" --force 2>/dev/null | grep -oE 'wv-[0-9a-f]{6}' | sed -n 1p)
     dir="$WV_HOT_ZONE/context_cache"
-    "$WV" context "$a" --json --mode=discover >/dev/null 2>&1
+    # A pack is fresh only when strictly newer than the last change, in whole
+    # seconds (wv-228099): built in the second the nodes were added, it reads
+    # as stale and the guard builds its own (wv-471d7b). Wait a second first.
     sleep 1
+    "$WV" context "$a" --json --mode=discover >/dev/null 2>&1
     assert_equals "0" "$("$WV" context "$a" --json --mode=guard 2>/dev/null | jq '.contradictions | length')" \
         "a fresh discover pack answers the guard"
     assert_equals "no" "$([ -f "$dir/${a}-guard-v4.json" ] && echo yes || echo no)" \

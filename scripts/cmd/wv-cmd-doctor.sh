@@ -1241,9 +1241,15 @@ _doctor_check_delta_v2_catalog() {
 # _doctor_check_install_drift — compare source scripts/ tree with installed ~/.local/lib/weave/.
 _doctor_check_install_drift() {
     local source_path_file="${WV_CONFIG_DIR:-$HOME/.config/weave}/source-path"
-    [ -f "$source_path_file" ] || return 0
-    local src_root; src_root=$(cat "$source_path_file" 2>/dev/null || echo "")
-    [ -n "$src_root" ] && [ -d "$src_root/scripts/cmd" ] || return 0
+    local src_root src_rc=0
+    src_root=$(wv_source_root) || src_rc=$?
+    # A stale pointer is named, never compared: against it every file drifts,
+    # and 'wv self-update' would reinstall the older clone (wv-4aad72).
+    if [ "$src_rc" -eq 2 ]; then
+        _doctor_record "install drift" "warn" "stale source-path: it names ${src_root%%$'\t'*}, but this install came from ${src_root#*$'\t'}; not compared. Remove $source_path_file, or re-run install.sh from the clone you develop in"
+        return 0
+    fi
+    [ "$src_rc" -eq 0 ] && [ -d "$src_root/scripts/cmd" ] || return 0
     local lib_dir="$HOME/.local/lib/weave"
     local drifted_count=0 src_file rel installed_file
     for src_file in "$src_root/scripts/cmd/"*.sh "$src_root/scripts/lib/"*.sh "$src_root/scripts/wv"; do

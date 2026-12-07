@@ -172,6 +172,13 @@ observe "$T/c1" "$T/obs-after"
 check "durable tables, tombstones, clock base and lost writes are identical" same_obs "$T/obs-before" "$T/obs-after"
 check "the lost write is still reported" test -s "$T/obs-after/lost"
 check "the observed loads are not empty" grep -q "INSERT INTO nodes" "$T/obs-after/durable"
+# Nothing left to retire is an examined result, not a bare zero (wv-525c3e).
+rc=0; out=$("$WV" compact --pre-cutover 2>&1) || rc=$?
+check "a second run has nothing to retire and exits 0 (rc=$rc)" test "$rc" -eq 0
+check "...naming how many v1 deltas it examined" grep -qE "Nothing to retire: [1-9][0-9]* tracked v1 delta\(s\) examined" <<< "$out"
+rc=0; out=$("$WV" compact --pre-cutover --dry-run --json 2>/dev/null) || rc=$?
+check "...and --json reports already_satisfied with the count" \
+    test "$(jq -r '"\(.status) \(.examined > 0) \(.candidates)"' <<< "$out" 2>/dev/null)" = "already_satisfied true 0"
 expected=$(for i in 1 2 3 4; do f=".weave/deltas/2026-08-01/175400000$i-old-agent-$i.sql"
     printf '%s %s %s\n' "$f" "$(git rev-parse "$FIX_HEAD:$f")" 100644; done)
 got=$(python3 -c 'import json,sys
@@ -347,6 +354,24 @@ copy k2; mkdir -p "$(maint)"
 sleep 0.5
 refuses "while another process holds the lock shared"
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+
+# ── an untracked catalog refuses (wv-525c3e) ──────────────────────────────
+echo "--- an untracked catalog ---"
+copy untracked
+printf '.weave/deltas/\n' >> .gitignore
+git rm -r -q --cached .weave/deltas && gitc add .gitignore && gitc commit -qm "untrack the delta catalog"
+"$WV" load >/dev/null 2>&1
+head=$(git rev-parse HEAD); n_files=$(find .weave/deltas -type f \( -name '*.sql' -o -name '*.json' \) | wc -l)
+for args in "--dry-run" ""; do
+    rc=0; out=$("$WV" compact --pre-cutover $args 2>&1) || rc=$?
+    check "compact --pre-cutover ${args:-(real)} refuses an untracked catalog" test "$rc" -ne 0
+    check "...naming untracked_catalog and the untracked count" grep -qF -- "untracked_catalog: $n_files delta file(s)" <<< "$out"
+    check "...changing nothing" test "$(git rev-parse HEAD)" = "$head" -a ! -e "$(maint)/pending.json" \
+        -a "$(find .weave/deltas -type f \( -name '*.sql' -o -name '*.json' \) | wc -l)" -eq "$n_files"
+done
+rc=0; out=$("$WV" compact --pre-cutover --json 2>/dev/null) || rc=$?
+check "--json reports the refusal" \
+    test "$(jq -r '"\(.status) \(.reason) \(.untracked) \(.changed)"' <<< "$out" 2>/dev/null)" = "refused untracked_catalog $n_files false"
 
 # ── the fault hooks are gated ──────────────────────────────────────────────
 echo "--- fault hooks ---"

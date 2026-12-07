@@ -608,9 +608,13 @@ _potu_lint_one() (
             # profile (wv-bb6e5d) declares it.
             REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || echo "")
             local _potu_src=""
-            _potu_src=$(cat "${WV_CONFIG_DIR:-$HOME/.config/weave}/source-path" 2>/dev/null || true)
-            if [ -n "$REPO_ROOT" ] && [ -n "$_potu_src" ] && [ -d "$_potu_src" ] \
-                && [ "$(cd "$REPO_ROOT" && pwd -P)" = "$(cd "$_potu_src" && pwd -P)" ]; then
+            # A stale pointer (wv-4aad72) names a clone the install did not come
+            # from. The lint-only hook never loads wv-config.sh, so the helper
+            # comes from its own side-effect-free library.
+            declare -F wv_source_root >/dev/null || _potu_source wv-install-source || true
+            _potu_src=$(wv_source_root 2>/dev/null) || _potu_src=""
+            if [ -n "$REPO_ROOT" ] && [ -n "$_potu_src" ] \
+                && [ "$(cd "$REPO_ROOT" && pwd -P)" = "$_potu_src" ]; then
                 printf "Edited installed source (%s) — run ./install.sh before committing, or wv doctor / the pre-commit drift gate will report 'hook drift (stale)'.\n" "$FILE_PATH"
                 exit 0
             fi

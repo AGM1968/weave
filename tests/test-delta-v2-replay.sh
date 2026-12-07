@@ -1445,6 +1445,57 @@ lw_named=$(printf '%s' "$lw" | jq -c '[(.lost_writes // [])[] | [.entity, .field
 [ "$(disp "$lw" "$LW_OPS/fork-branch.json")" = "precondition_conflict" ] \
     && ok "...the losing op's disposition is unchanged" \
     || bad "...the losing op's disposition is unchanged (got $(disp "$lw" "$LW_OPS/fork-branch.json"))"
+[ "$(printf '%s' "$lw" | jq -c '[(.lost_writes // [])[] | [.derived, .authored]]')" = '[[[],["p"]]]' ] \
+    && ok "...an authored-key loss is classed authored, nothing derived" \
+    || bad "...an authored-key loss is classed authored (got $(printf '%s' "$lw" | jq -c '[(.lost_writes // [])[] | [.derived, .authored]]'))"
+
+# wv-d4a6a6: commit refs are derived from git Weave-ID trailers. Two graphs that
+# each appended a ref fork on metadata.commits (wv-794d53, lineage 8833); that
+# loses nothing git does not rebuild, so it is classed derived. A fork that also
+# changed an authored key stays a lost write naming only the authored key.
+LD_DB="$TMP/lost-derived.db"; LD_OPS="$TMP/lost-derived-ops"; mkdir -p "$LD_OPS"
+sqlite3 "$LD_DB" "
+CREATE TABLE nodes(id TEXT PRIMARY KEY, text TEXT, status TEXT DEFAULT 'todo', metadata TEXT DEFAULT '{}',
+    alias TEXT UNIQUE, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    lineage_actor TEXT NOT NULL DEFAULT '', lineage_seq INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE edges(source TEXT, target TEXT, type TEXT, weight REAL, context TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP, lineage_actor TEXT NOT NULL DEFAULT '',
+    lineage_seq INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(source, target, type));
+INSERT INTO nodes(id,text,status,metadata,lineage_actor,lineage_seq) VALUES
+  ('wv-refs','refs','todo','{\"a\":1,\"commits\":[\"c1\",\"c2\"]}','agent-a',10),
+  ('wv-mixed','mixed','todo','{\"a\":1,\"commits\":[\"c1\",\"c2\"],\"p\":\"main\"}','agent-a',10);
+"
+python3 - "$LD_OPS" <<'PY'
+import hashlib, json, pathlib, sys, uuid
+out = pathlib.Path(sys.argv[1])
+def canonical(v):
+    if v is None: return "null"
+    if isinstance(v, bool): return "true" if v else "false"
+    if isinstance(v, int): return str(v)
+    if isinstance(v, str): return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+    if isinstance(v, list): return "[" + ",".join(canonical(x) for x in v) + "]"
+    if isinstance(v, dict): return "{" + ",".join(canonical(str(k)) + ":" + canonical(v[k]) for k in sorted(v)) + "}"
+    raise TypeError(type(v).__name__)
+def write(name, node_id, mutation, seq):
+    doc = {"format": "weave.delta.v2", "operation_id": str(uuid.uuid5(uuid.NAMESPACE_URL, "ld-" + name)),
+           "actor_id": "agent-a", "actor_sequence": seq, "canonicalization": "weave.canonical-json.v1",
+           "payload": {"entity": {"kind": "node", "id": node_id}, "lineage": {"seq": seq, "actor": "agent-a"},
+                       "mutation": mutation}}
+    doc["operation_sha256"] = hashlib.sha256(canonical(doc).encode()).hexdigest()
+    (out / name).write_text(canonical(doc) + "\n", encoding="utf-8")
+def patch(expected, value):
+    return {"kind": "node_patch", "fields": {"metadata": {"expected": expected, "value": value}}}
+base = {"a": 1, "commits": ["c1"]}
+write("refs-main.json", "wv-refs", patch(base, {"a": 1, "commits": ["c1", "c2"]}), 10)
+write("refs-other.json", "wv-refs", patch(base, {"a": 1, "commits": ["c1", "c3"]}), 9)
+write("mixed-main.json", "wv-mixed", patch(base, {"a": 1, "commits": ["c1", "c2"], "p": "main"}), 10)
+write("mixed-other.json", "wv-mixed", patch(base, {"a": 1, "commits": ["c1", "c3"], "p": "branch"}), 9)
+PY
+ld=$(python3 "$REPLAY" "$LD_DB" "$LD_OPS"/*.json) || true
+ld_named=$(printf '%s' "$ld" | jq -c '[(.lost_writes // [])[] | [.entity, .derived, .authored]] | sort')
+[ "$ld_named" = '[["wv-mixed",["commits"],["p"]],["wv-refs",["commits"],[]]]' ] \
+    && ok "a fork on commit refs alone is classed derived; a mixed fork keeps its authored key (wv-d4a6a6)" \
+    || bad "a fork on commit refs alone is classed derived; a mixed fork keeps its authored key (got $ld_named)"
 
 # wv-d53356: an edit to a node another graph deleted has no row left to compare,
 # so lost_writes never saw it and the editing clone was not told. The replay
@@ -1608,6 +1659,83 @@ else
     bad "wv load names a write that lost a two-graph fork (stderr: ${fork_err:0:300})"
 fi
 rm -f "$V2DIR"/000000999990-*.json "$V2DIR"/000000999991-*.json
+
+# wv-d4a6a6: the same fork on the target's commit refs alone. wv load says the
+# refs are derived and rebuilt from git, and raises no lost-write warning.
+rm -rf "$HOT"
+(cd "$REPO" && WV_HOT_ZONE="$HOT" WV_AUTO_CHECKPOINT=0 "$ROOT/scripts/wv" load >/dev/null 2>&1) || true
+tgt_meta=$(sqlite3 "$HOT/brain.db" "SELECT COALESCE(NULLIF(metadata,''),'{}') FROM nodes WHERE id='$TGT';")
+python3 - "$V2DIR" "$TGT" "$tgt_meta" <<'PY'
+import hashlib, json, pathlib, sys, uuid
+out, tgt, meta = pathlib.Path(sys.argv[1]), sys.argv[2], json.loads(sys.argv[3])
+def canonical(v):
+    if v is None: return "null"
+    if isinstance(v, bool): return "true" if v else "false"
+    if isinstance(v, int): return str(v)
+    if isinstance(v, str): return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+    if isinstance(v, list): return "[" + ",".join(canonical(x) for x in v) + "]"
+    if isinstance(v, dict): return "{" + ",".join(canonical(str(k)) + ":" + canonical(v[k]) for k in sorted(v)) + "}"
+    raise TypeError(type(v).__name__)
+for name, ref, seq in (("refs-side-a", "a" * 40, 999992), ("refs-side-b", "b" * 40, 999993)):
+    value = dict(meta, commits=[ref])
+    doc = {"format": "weave.delta.v2", "operation_id": str(uuid.uuid5(uuid.NAMESPACE_URL, name)),
+           "actor_id": "dispatch-test", "actor_sequence": seq, "canonicalization": "weave.canonical-json.v1",
+           "payload": {"entity": {"kind": "node", "id": tgt}, "lineage": {"seq": seq, "actor": "dispatch-test"},
+                       "mutation": {"kind": "node_patch",
+                                    "fields": {"metadata": {"expected": meta, "value": value}}}}}
+    doc["operation_sha256"] = hashlib.sha256(canonical(doc).encode()).hexdigest()
+    (out / f"{seq:012d}-{doc['operation_id']}.json").write_text(canonical(doc) + "\n")
+PY
+rm -rf "$HOT"
+refs_err=$(cd "$REPO" && WV_HOT_ZONE="$HOT" WV_AUTO_CHECKPOINT=0 "$ROOT/scripts/wv" load 2>&1 >/dev/null)
+if grep -qF -- "commit refs from two graphs conflicted on $TGT" <<< "$refs_err" \
+        && ! grep -qF -- "$TGT metadata" <<< "$refs_err"; then
+    ok "wv load reports a commit-refs fork as derived, not as a lost write (wv-d4a6a6)"
+else
+    bad "wv load reports a commit-refs fork as derived, not as a lost write (stderr: ${refs_err:0:400})"
+fi
+rm -f "$V2DIR"/000000999992-*.json "$V2DIR"/000000999993-*.json
+
+# ...and the losing checkout is told it lost only where it lost an authored
+# value: an authored fork on one node, a commit-refs fork on another, both by
+# this actor. The v1 fence holds both; the own-write line names only the first.
+alt=$(cd "$REPO" && WV_HOT_ZONE="$HOT" WV_AUTO_CHECKPOINT=0 WV_SYNC_INTERVAL=0 "$ROOT/scripts/wv" add "derived-only target" \
+    --status=todo --criteria=c --risks=low --json 2>/dev/null | jq -r '.id // empty')
+(cd "$REPO" && WV_HOT_ZONE="$HOT" WV_AUTO_CHECKPOINT=0 "$ROOT/scripts/wv" sync >/dev/null 2>&1) || true
+alt_meta=$(sqlite3 "$HOT/brain.db" "SELECT COALESCE(NULLIF(metadata,''),'{}') FROM nodes WHERE id='$alt';")
+tgt_text=$(sqlite3 "$HOT/brain.db" "SELECT text FROM nodes WHERE id='$TGT';")
+python3 - "$V2DIR" "$TGT" "$tgt_text" "$alt" "$alt_meta" <<'PY'
+import hashlib, json, pathlib, sys, uuid
+out, tgt, tgt_text, alt, meta = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4], json.loads(sys.argv[5])
+def canonical(v):
+    if v is None: return "null"
+    if isinstance(v, bool): return "true" if v else "false"
+    if isinstance(v, int): return str(v)
+    if isinstance(v, str): return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+    if isinstance(v, list): return "[" + ",".join(canonical(x) for x in v) + "]"
+    if isinstance(v, dict): return "{" + ",".join(canonical(str(k)) + ":" + canonical(v[k]) for k in sorted(v)) + "}"
+    raise TypeError(type(v).__name__)
+ops = (("own-text-a", tgt, "text", tgt_text, "own side a", 999994),
+       ("own-text-b", tgt, "text", tgt_text, "own side b", 999995),
+       ("own-refs-a", alt, "metadata", meta, dict(meta, commits=["c" * 40]), 999996),
+       ("own-refs-b", alt, "metadata", meta, dict(meta, commits=["d" * 40]), 999997))
+for name, node, field, expected, value, seq in ops:
+    doc = {"format": "weave.delta.v2", "operation_id": str(uuid.uuid5(uuid.NAMESPACE_URL, name)),
+           "actor_id": "dispatch-test", "actor_sequence": seq, "canonicalization": "weave.canonical-json.v1",
+           "payload": {"entity": {"kind": "node", "id": node}, "lineage": {"seq": seq, "actor": "dispatch-test"},
+                       "mutation": {"kind": "node_patch",
+                                    "fields": {field: {"expected": expected, "value": value}}}}}
+    doc["operation_sha256"] = hashlib.sha256(canonical(doc).encode()).hexdigest()
+    (out / f"{seq:012d}-{doc['operation_id']}.json").write_text(canonical(doc) + "\n")
+PY
+rm -rf "$HOT"
+own_err=$(cd "$REPO" && WV_HOT_ZONE="$HOT" WV_AUTO_CHECKPOINT=0 WV_AGENT_ID=dispatch-test "$ROOT/scripts/wv" load 2>&1 >/dev/null)
+if [ -n "$alt" ] && grep -qF -- "This checkout's own write lost on: $TGT (actor dispatch-test)" <<< "$own_err"; then
+    ok "the own-write warning names the authored loss and not the commit-refs-only one (wv-d4a6a6)"
+else
+    bad "the own-write warning names the authored loss and not the commit-refs-only one (alt=$alt; stderr: ${own_err:0:500})"
+fi
+rm -f "$V2DIR"/00000099999[4-7]-*.json
 
 # wv-20c98c: two clones claim one node at ONE lineage (the canary of wv-52a95a).
 # The v2 replay applies the first actor's write and refuses the second's; the

@@ -589,6 +589,49 @@ _wv_writer_fence_verdict() {
     fi
 }
 
+# wv_held_ids WEAVE_DIR — the identity of every delta in the catalog, one per
+# line: v1:<file name> for a v1 .sql file, v2:<operation_id> for a v2 operation
+# (its file name after the sequence prefix). Files still staged for this
+# cycle's publish are included: the database that staged them holds them.
+# Status 1 when the catalog cannot be listed: a listing that failed is never
+# an empty catalog (wv-8ea297).
+wv_held_ids() {
+    local dir="$1/deltas" list
+    [ -d "$dir" ] || return 0
+    list=$(LC_ALL=C find "$dir" -type f \( -name '*.sql' -o -name '*.json' \) -print) || return 1
+    [ -n "$list" ] || return 0
+    printf '%s\n' "$list" | LC_ALL=C awk '
+        { n = $0; sub(/.*\//, "", n) }
+        $0 ~ /\/v2\/[^\/]*\.json$/ { sub(/^[^-]*-/, "", n); sub(/\.json$/, "", n); if (n != "") print "v2:" n; next }
+        n ~ /\.sql$/ { print "v1:" n }' | LC_ALL=C sort -u
+}
+
+# wv_held_sync DB WEAVE_DIR — make the database's held delta set (wv-d41bea)
+# exactly the catalog's identities. Called only where the database is known to
+# hold every delta in the catalog: when the state.sql writer fence allows a
+# dump (it refuses a database that has not loaded every foreign delta) and
+# after an acknowledged load. Prunes entries for files no longer in the
+# catalog (owner ruling R-q2). Written through stdin: ~27k rows exceed the
+# argument limit (wv-a05dcd). A database predating the table does nothing.
+# The row held-set:v1 marks a snapshot written by this code, so a load can tell
+# "holds nothing" (an empty catalog) from "predates the held set" (migration).
+wv_held_sync() {
+    local db="$1" ids
+    sqlite3 -cmd ".timeout 5000" "$db" "SELECT 1 FROM replay_held LIMIT 0;" >/dev/null 2>&1 || return 0
+    ids=$(wv_held_ids "$2") || return 1
+    {
+        echo "BEGIN IMMEDIATE;"
+        echo "CREATE TEMP TABLE _wv_cat(id TEXT PRIMARY KEY);"
+        echo "INSERT INTO _wv_cat(id) VALUES('held-set:v1');"
+        [ -n "$ids" ] && printf '%s\n' "$ids" | sed "s/'/''/g; s/.*/INSERT OR IGNORE INTO _wv_cat(id) VALUES('&');/"
+        # Compaction and acceptance records (wv-ed2b49) name removed nodes,
+        # not catalog files: they are kept.
+        echo "DELETE FROM replay_held WHERE id NOT IN (SELECT id FROM _wv_cat) AND id NOT LIKE 'compacted:%' AND id NOT LIKE 'accepted:%';"
+        echo "INSERT OR IGNORE INTO replay_held(id) SELECT id FROM _wv_cat;"
+        echo "COMMIT;"
+    } | sqlite3 -cmd ".timeout 5000" "$db" >/dev/null
+}
+
 # wv_state_writer_fence WHAT — 0 when state.sql may be written from WV_DB;
 # otherwise prints why and returns 1. The reason is typed (compaction,
 # unloaded_deltas, no_base_revision, load_failed, check_failed) and recorded as
@@ -607,6 +650,11 @@ wv_state_writer_fence() {
         return 1
     fi
     _wv_writer_fence_verdict allow
+    # The fence has just shown this database holds every delta in the catalog,
+    # so the state.sql it writes records them as held (wv-d41bea). A failure
+    # leaves the held set smaller, which only makes later loads replay more.
+    wv_held_sync "$WV_DB" "$WEAVE_DIR" \
+        || echo "wv: warning: could not record the held delta set; the next load replays deltas this graph holds" >&2
     return 0
 }
 

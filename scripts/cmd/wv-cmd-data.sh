@@ -1676,6 +1676,10 @@ cmd_sync() {
     # projections are all derived from this ONE static backup copy, not
     # three separate live connections that could each observe a different
     # moment. See _wv_snapshot_db's header for the full mechanism.
+    # The writer fence passed above, before this cycle staged its delta: record
+    # the held set again now that the staged files exist (wv-d41bea).
+    wv_held_sync "$WV_DB" "$WEAVE_DIR" \
+        || echo "wv: warning: could not record the held delta set; the next load replays deltas this graph holds" >&2
     if ! _snap_db=$(_wv_snapshot_db "$WV_DB" "$WEAVE_DIR"); then
         echo -e "${RED}✗${NC} Sync aborted: failed to snapshot database for export" >&2
         rm -f "$tmp_sql" "$tmp_nodes" "$tmp_edges"
@@ -2242,6 +2246,7 @@ _delta_v2_replay() {
     # The writes this replay refused as lost forks, one "<entity>\t<seq>\t<actor>"
     # per line, for the v1 fence below (wv-20c98c).
     _V2_LOST_FENCE=""
+    _V2_HELD_CREATES=""
     [ -d "$v2_root" ] || return 0
 
     # mapfile, not a read loop (wv-12dce0): read takes a pipe one byte at a
@@ -2349,7 +2354,7 @@ for r in d.get("results", []):
     if [ -n "$summary" ] && [ "$summary" != "" ]; then
         # Only announce when something other than pure no-ops happened.
         case "$summary" in
-            *applied=*|*precondition_conflict=*|*skipped_superseded=*|*skipped_pre_cutover=*|*ambiguous_same_lineage=*)
+            *applied=*|*precondition_conflict=*|*skipped_superseded=*|*skipped_pre_cutover=*|*skipped_held=*|*ambiguous_same_lineage=*)
                 echo -e "${GREEN}✓${NC} Delta v2 replay: $summary" >&2 ;;
         esac
     fi
@@ -2363,10 +2368,36 @@ try:
 except Exception:
     sys.exit(0)
 for w in d.get("lost_writes", []):
-    diff = w.get("differs")
+    # Only authored keys are a loss; derived ones (commit refs) git rebuilds (wv-d4a6a6).
+    diff = w.get("authored", w.get("differs"))
+    if isinstance(diff, list) and not diff and w.get("derived"):
+        continue
     shown = ",".join(diff) if isinstance(diff, list) else json.dumps(diff, sort_keys=True)
     seq = (w.get("lineage") or [None])[0]
     print("%s %s: %s (lineage %s)" % (w.get("entity"), w.get("field"), shown, seq))
+' 2>/dev/null || true)
+    local derived_lost
+    derived_lost=$(printf '%s\n' "$out" | tail -1 | python3 -c '
+import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+except Exception:
+    sys.exit(0)
+ids = sorted({str(w.get("entity")) for w in d.get("lost_writes", []) if w.get("derived")})
+print(",".join(ids))
+' 2>/dev/null || true)
+    if [ -n "$derived_lost" ]; then
+        echo -e "ℹ Delta v2 replay: commit refs from two graphs conflicted on ${derived_lost}; they are derived from git Weave-ID trailers and rebuilt at the node's next close or its parent's aggregation, so nothing is lost (wv-d4a6a6)." >&2
+    fi
+    # Nodes whose held creation the replay skipped, one per line (wv-ed2b49).
+    _V2_HELD_CREATES=$(printf '%s\n' "$out" | tail -1 | python3 -c '
+import json, sys
+try:
+    d = json.loads(sys.stdin.read())
+except Exception:
+    sys.exit(0)
+for i in d.get("held_creates") or []:
+    print(i)
 ' 2>/dev/null || true)
     _V2_LOST_FENCE=$(printf '%s\n' "$out" | tail -1 | python3 -c '
 import json, sys
@@ -2393,7 +2424,11 @@ for w in d.get("lost_writes", []):
         local _v2_me _v2_mine
         _v2_me=$(resolve_agent_id 2>/dev/null) || _v2_me=""
         if [ -n "$_v2_me" ]; then
-            _v2_mine=$(awk -F'\t' -v me="$_v2_me" '$3 == me { print $1 }' <<< "$_V2_LOST_FENCE" | sort -u | paste -sd, -)
+            # Only entities that lost an authored value (the lines above); the
+            # fence also holds derived-only losses, which lose nothing (wv-d4a6a6).
+            _v2_mine=$(awk -F'\t' -v me="$_v2_me" 'NR == FNR { split($0, w, " "); named[w[1]] = 1; next }
+                    $3 == me && ($1 in named) { print $1 }' <(printf '%s\n' "$lost") - <<< "$_V2_LOST_FENCE" \
+                | sort -u | paste -sd, -)
             if [ -n "$_v2_mine" ]; then
                 echo -e "${YELLOW}⚠ This checkout's own write lost on: ${_v2_mine} (actor ${_v2_me}). Another graph's value is kept; what this checkout wrote there (a claim, a text or metadata edit) is no longer in the graph.${NC}" >&2
             fi
@@ -2533,6 +2568,169 @@ DETACH DATABASE pre;" 2>/dev/null) || return 0
     printf '%s\n' "$dropped" | sed 's/^/    /' >&2
     echo -e "${YELLOW}  They were not deleted — nothing recorded their removal. Recover an id from git:${NC}" >&2
     echo -e "${YELLOW}    git log -S'<id>' --oneline -- .weave/nodes.jsonl${NC}" >&2
+}
+
+# _load_unaccounted_nodes DB SNAPSHOT_IDS — the node ids this load's replay
+# changed without an account, one "id<TAB>reason" per line (wv-097e17).
+# SNAPSHOT_IDS lists the ids state.sql imported, read before any replay.
+# A node the replay added at lineage 0 came from a pre-lineage delta: every
+# write since the lineage cutover carries a lineage, and the pre-lineage era
+# dumped state.sql on every sync, so such a node is one the committed snapshot
+# had removed (a prune before tombstones existed). A node added at a real
+# lineage is accepted: under merge=ours the other side's new work arrives only
+# through its deltas, and nothing in the snapshot tells it from an old
+# creation, except while MIGRATING (a snapshot written before the held delta
+# set, wv-d41bea, over a non-empty catalog): then no delta is known to be
+# absorbed, so every node the replay adds is named for the owner to check
+# (owner ruling R-q3); wv load --accept-unheld accepts them once checked.
+# A snapshot node the replay removed must have a tombstone or a
+# delete in the catalog (a delete whose v2 sidecar failed travels as a v1
+# DELETE alone, with no tombstone). Status 2 when the database or the catalog
+# cannot be read: an unread graph is not an accounted one.
+_load_unaccounted_nodes() {
+    local db="$1" snap="$2" deltas="${3:-}" migrating="${4:-0}" final tombs out id why
+    final=$(sqlite3 -batch -separator $'\t' "$db" "SELECT id, lineage_seq FROM nodes ORDER BY id;") || return 2
+    tombs=$(sqlite3 -batch "$db" "SELECT id FROM tombstones WHERE kind = 'node';") || return 2
+    out=$(awk -F'\t' -v tombs="$tombs" -v migrating="$migrating" '
+        BEGIN { n = split(tombs, tl, "\n"); for (i = 1; i <= n; i++) if (tl[i] != "") tomb[tl[i]] = 1 }
+        FILENAME == ARGV[1] { if ($1 != "") snap[$1] = 1; next }
+        $1 == "" { next }
+        {
+            live[$1] = 1
+            if (!($1 in snap) && $2 + 0 == 0) print $1 "\tadded by a delta with no lineage (pre-lineage catalog)"
+            else if (!($1 in snap) && migrating == 1) print $1 "\tadded by a delta this snapshot does not record holding (first load since the held delta set)"
+        }
+        END { for (id in snap) if (!(id in live) && !(id in tomb)) print id "\tcommitted but not loaded, with no tombstone" }
+    ' "$snap" - <<< "$final" | LC_ALL=C sort) || return 2
+    local rc
+    while IFS=$'\t' read -r id why; do
+        [ -n "$id" ] || continue
+        if [ "$why" = "committed but not loaded, with no tombstone" ]; then
+            rc=0; _load_catalog_deletes "$id" "$deltas" || rc=$?
+            [ "$rc" -eq 0 ] && continue
+            [ "$rc" -eq 1 ] || return 2
+        fi
+        printf '%s\t%s\n' "$id" "$why"
+    done <<< "$out"
+}
+
+# _load_catalog_deletes ID DELTAS_DIR — status 0 when a delta in the catalog
+# deletes node ID (a v1 DELETE or a v2 node_delete), 1 when none does, 2 when
+# the catalog cannot be read. A delete whose v2 sidecar failed travels as a
+# v1 DELETE alone, with no tombstone, and still accounts for the removal.
+_load_catalog_deletes() {
+    local id="$1" deltas="$2" rc f
+    local -a found
+    [ -n "$deltas" ] && [ -d "$deltas" ] || return 1
+    mapfile -t found < <(grep -rlF -e "DELETE FROM nodes WHERE id='$id'" -e "\"id\":\"$id\"" -- "$deltas" 2>/dev/null; echo "rc=$?")
+    rc=${found[-1]#rc=}; unset 'found[-1]'
+    [ "$rc" -le 1 ] || return 2
+    for f in "${found[@]}"; do
+        if grep -qF -- "DELETE FROM nodes WHERE id='$id'" "$f" 2>/dev/null \
+            || { grep -qF -- '"node_delete"' "$f" 2>/dev/null && grep -qF -- "\"id\":\"$id\"" "$f" 2>/dev/null; }; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# _load_held_absent DB — the nodes whose held creation this load skipped
+# (_V2_HELD_CREATES) that are absent with no tombstone, no compaction record
+# and no accepted record, one "id<TAB>reason" per line (wv-ed2b49, owner
+# option a). Delete and prune always leave a tombstone or a catalog delete,
+# and tombstone
+# compaction records what it removes, so what is left is a snapshot that
+# claims a node it does not hold (I3): a hand edit or corruption.
+_load_held_absent() {
+    local db="$1" ids sql out id why rc
+    ids=$(printf '%s\n' "${_V2_HELD_CREATES:-}" | grep -E '^wv-[a-z0-9]+$') || return 0
+    sql="CREATE TEMP TABLE _wv_hc(id TEXT PRIMARY KEY);"$'\n'
+    sql+=$(printf '%s\n' "$ids" | sed "s/.*/INSERT OR IGNORE INTO _wv_hc(id) VALUES('&');/")
+    sql+=$'\n'"SELECT h.id || char(9) || 'held creation, but the node is absent with no tombstone or compaction record (a hand edit or corruption)'
+  FROM _wv_hc h
+ WHERE NOT EXISTS (SELECT 1 FROM nodes n WHERE n.id = h.id)
+   AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.kind = 'node' AND t.id = h.id)
+   AND NOT EXISTS (SELECT 1 FROM replay_held r WHERE r.id IN ('compacted:node:' || h.id, 'accepted:node:' || h.id))
+ ORDER BY h.id;"
+    out=$(sqlite3 -batch "$db" <<< "$sql") || return 2
+    while IFS=$'\t' read -r id why; do
+        [ -n "$id" ] || continue
+        rc=0; _load_catalog_deletes "$id" "$WEAVE_DIR/deltas" || rc=$?
+        [ "$rc" -eq 0 ] && continue
+        [ "$rc" -eq 1 ] || return 2
+        printf '%s\t%s\n' "$id" "$why"
+    done <<< "$out"
+}
+
+# _load_accept_held_absent DB IDS — wv load --accept-unheld, after the owner
+# checked the ids _load_held_absent named: record each as accepted:node:<id>,
+# so the next dump carries the acceptance and a later load stays quiet.
+_load_accept_held_absent() {
+    local db="$1" id _why sql=""
+    while IFS=$'\t' read -r id _why; do
+        [[ "$id" =~ ^wv-[a-z0-9]+$ ]] || continue
+        sql+="INSERT OR IGNORE INTO replay_held(id) VALUES('accepted:node:$id');"
+        echo -e "${YELLOW}ℹ${NC} accepted as removed: $id (held creation, node absent)" >&2
+    done <<< "$2"
+    [ -n "$sql" ] || return 0
+    sqlite3 -cmd ".timeout 5000" "$db" "BEGIN IMMEDIATE; $sql COMMIT;"
+}
+
+# _load_void_held ERRORS — a snapshot that did not import cleanly cannot vouch
+# for the deltas it records holding (wv-d41bea): drop them, keeping the marker
+# so the load is not taken for a migration, and every delta replays.
+_load_void_held() {
+    [ "${1:-0}" -gt 0 ] || return 0
+    sqlite3 -cmd ".timeout 5000" "$WV_DB" "DELETE FROM replay_held WHERE id LIKE 'v1:%' OR id LIKE 'v2:%';" 2>/dev/null || true
+    echo -e "${YELLOW}⚠${NC} state.sql did not import cleanly ($1 error line(s)): its held delta set is not trusted; every delta replays" >&2
+}
+
+# _load_migrating DB WEAVE_DIR ACCEPT — print 1 when this load migrates a
+# snapshot written before the held delta set (no held-set:v1 marker over a
+# non-empty catalog) and the owner has not accepted it, else 0 (wv-d41bea).
+# Status 1 when the catalog cannot be listed.
+_load_migrating() {
+    local n ids
+    n=$(sqlite3 -batch "$1" "SELECT count(*) FROM replay_held WHERE id = 'held-set:v1';" 2>/dev/null) || n=0
+    if [ "${n:-0}" != 0 ] || [ "$3" = true ]; then echo 0; return 0; fi
+    ids=$(wv_held_ids "$2") || { echo -e "${RED}Error: could not list the delta catalog; load not completed${NC}" >&2; return 1; }
+    if [ -n "$ids" ]; then echo 1; else echo 0; fi
+}
+
+# _load_refuse_unaccounted RC IDS MIGRATING PRE_LOAD_DB — cmd_load's refusal
+# when its replay left nodes the snapshot cannot account for (wv-097e17): say
+# why, name the ids, record the gap, and put back the previous graph when there
+# was one. The caller returns 1.
+_load_refuse_unaccounted() {
+    local rc="$1" ids="$2" migrating="$3" pre="$4"
+    if [ "$rc" -ne 0 ]; then
+        echo -e "${RED}✗ Load refused: the loaded graph could not be checked against its snapshot${NC}" >&2
+    else
+        echo -e "${RED}✗ Load refused: $(printf '%s\n' "$ids" | grep -c .) node(s) the snapshot and its deltas do not account for:${NC}" >&2
+        printf '%s\n' "$ids" | sed 's/^/    /; s/\t/: /' >&2
+        echo -e "${YELLOW}  Each is a node the committed graph does not hold, coming back from an old delta: usually one${NC}" >&2
+        echo -e "${YELLOW}  pruned before tombstones existed. Check each id first (the .weave/archive, git log -S'<id>').${NC}" >&2
+        echo -e "${YELLOW}  If none is live work and every writer clone has synced, stamp wv cutover, commit it, load again.${NC}" >&2
+        if [ "$migrating" = 1 ]; then
+            echo -e "${YELLOW}  This snapshot predates the held delta set (wv-d41bea), so no delta is known to be in it. Once every writer${NC}" >&2
+            echo -e "${YELLOW}  replica has synced and each id above is checked, run: wv load --accept-unheld${NC}" >&2
+        fi
+        if grep -qF 'held creation, but the node is absent' <<< "$ids"; then
+            echo -e "${YELLOW}  A 'held creation' id is a node the snapshot says it holds but does not (wv-ed2b49): it is not restored.${NC}" >&2
+            echo -e "${YELLOW}  Check it (the .weave/archive, git log -S'<id>'). If its removal is intended: wv load --accept-unheld${NC}" >&2
+        fi
+    fi
+    wv_load_gap "replay left nodes the snapshot does not account for"
+    # A fresh zone's "previous graph" is the empty file an earlier
+    # count query created: put back only a database that held a graph.
+    if [ -n "$pre" ] && [ -s "$pre" ] \
+        && sqlite3 -batch "$pre" "SELECT 1 FROM nodes LIMIT 1;" >/dev/null 2>&1 \
+        && _load_install_db "$pre"; then
+        _WV_DB_READY=""
+        echo -e "${YELLOW}  The hot zone holds the graph it held before this load.${NC}" >&2
+    else
+        echo -e "${YELLOW}  No earlier graph to put back: the hot zone holds this unaccounted load, unacknowledged, so the writer fence refuses its dumps until a load completes.${NC}" >&2
+    fi
 }
 
 # The live database is shared: a parallel SessionStart hook, the status line,
@@ -2686,7 +2884,14 @@ _load_v1_replay() {
                 return 0
             fi
             if [ -n "$delta_files" ]; then
-                local skipped=0 skipped_legacy=0 skipped_cutover=0 snapshot_max_epoch=0
+                local skipped=0 skipped_legacy=0 skipped_cutover=0 skipped_held=0 snapshot_max_epoch=0
+                # The delta identities the loaded snapshot holds (wv-d41bea):
+                # a held v1 file is skipped entirely. Read before any replay.
+                local -A _v1_held=()
+                local _h
+                while IFS= read -r _h; do
+                    [ -n "$_h" ] && _v1_held[$_h]=1
+                done < <(sqlite3 -batch "$WV_DB" "SELECT substr(id, 4) FROM replay_held WHERE id LIKE 'v1:%';" 2>/dev/null)
                 # The replay clock: one definition, shared with wv hotzone
                 # diff, which reports it when two copies disagree (wv-8d4f7d).
                 if ! declare -F wv_replay_clock_sql >/dev/null 2>&1; then
@@ -2790,6 +2995,12 @@ _load_v1_replay() {
                         # unguarded delta as post-cutover and let it replay.
                         if [ -n "$cutover_seq" ] && [ "$_has_lineage_header" -eq 0 ]; then
                             skipped_cutover=$((skipped_cutover + 1))
+                            continue
+                        fi
+                        # Held by the snapshot (wv-d41bea): after the cutover
+                        # guard, so a pre-cutover file keeps its own reason.
+                        if [ -n "${_v1_held[$delta_name]:-}" ]; then
+                            skipped_held=$((skipped_held + 1))
                             continue
                         fi
                         printf -v _replay_key '%018d%s%s%s%s%s%s' "$_lseq" "$_US" "$_lactor" "$_US" "$delta" "$_US" "$delta_name"
@@ -2918,6 +3129,9 @@ GUARD
                 if [ "$skipped_cutover" -gt 0 ]; then
                     echo -e "${YELLOW}ℹ${NC} Skipped $skipped_cutover pre-cutover delta(s) (causal cutover @ lineage_seq $cutover_seq)" >&2
                 fi
+                if [ "$skipped_held" -gt 0 ]; then
+                    echo -e "${YELLOW}ℹ${NC} Skipped $skipped_held delta(s) the snapshot already holds" >&2
+                fi
             fi
         fi
 }
@@ -2930,8 +3144,15 @@ cmd_load() {
     # --if-changed (session start, wv-4dc121): skip the rebuild when the hot
     # zone's load receipt says the database already holds this .weave/
     # (scripts/lib/wv-load-receipt.sh). Any other argument is ignored, as before.
-    local if_changed=false
-    [ "${1:-}" != "--if-changed" ] || if_changed=true
+    local if_changed=false accept_unheld=false _arg
+    for _arg in "$@"; do
+        case "$_arg" in
+            --if-changed) if_changed=true ;;
+            # After the owner has checked each id a migrating load named
+            # (R-q3 on wv-d41bea): accept the nodes the replay adds.
+            --accept-unheld) accept_unheld=true ;;
+        esac
+    done
     # A rebuild without FTS5 would import state.sql's FTS tables as errors and
     # swap in a graph every write then fails on (wv-649510).
     db_require_fts5 || return 1
@@ -2997,7 +3218,15 @@ cmd_load() {
         _wv_exit_trap "$(printf 'db_remove_file %q; rm -f -- %q 2>/dev/null' "$tmp_db" "$_ack_digest_file")"
         wv_load_catalog_digest "$WEAVE_DIR" > "$_ack_digest_file" 2>/dev/null &
         _ack_digest_pid="$!"
-        strip_unistr < "$WEAVE_DIR/state.sql" | sqlite3 "$tmp_db" 2>/dev/null; true
+        # Import errors are counted, not shown: they are often benign (see
+        # above), but a snapshot that did not import cleanly cannot vouch for
+        # the deltas it records holding (wv-d41bea), so the held set is voided
+        # after the migrations below and every delta replays, as before it.
+        local _import_err _import_errs=0
+        _import_err=$(mktemp "$WV_HOT_ZONE/.import-err.XXXXXX") || return 1
+        strip_unistr < "$WEAVE_DIR/state.sql" | sqlite3 "$tmp_db" 2>"$_import_err"; true
+        _import_errs=$(grep -c . "$_import_err" 2>/dev/null) || _import_errs=0
+        rm -f -- "$_import_err"
         if sqlite3 "$tmp_db" "SELECT COUNT(*) FROM nodes;" >/dev/null 2>&1; then
             # Validate edges table exists and has data
             local edge_count
@@ -3116,6 +3345,7 @@ EOF
         # continuing past a migration that could not establish them is how a
         # load reports success over a database that cannot sync.
         db_migrate_lineage || return 1
+        _load_void_held "${_import_errs:-0}"
         # Migrate quality policy tables + trigger (language-aware thresholds, exempt paths).
         # Triggers are excluded from state.sql selective dump and must be reinstalled on load.
         db_migrate_policy_tables
@@ -3146,6 +3376,30 @@ EOF
         rm -f "$_ack_digest_file"
         wv_load_attempt_begin "$WV_DB" >/dev/null 2>&1 \
             || wv_load_gap "load attempt could not be recorded"
+        # The node ids state.sql imported, before any replay, for the account
+        # check after it (wv-097e17). An unread list is a failed load, never an
+        # empty snapshot (wv-4d45e6).
+        local _snap_ids
+        _snap_ids=$(mktemp "$WV_HOT_ZONE/.load-snapids.XXXXXX") || return 1
+        _wv_exit_trap "$(printf 'db_remove_file %q; rm -f -- %q 2>/dev/null' "$pre_load_db" "$_snap_ids")"
+        if ! sqlite3 -batch "$WV_DB" "SELECT id FROM nodes ORDER BY id;" > "$_snap_ids"; then
+            echo -e "${RED}Error: could not read the imported snapshot's node ids; load not completed${NC}" >&2
+            return 1
+        fi
+        # The committed projection is part of what must load (wv-bb8255): a
+        # node nodes.jsonl holds that the load leaves out, with no tombstone or
+        # delete, is named below even when state.sql never delivered it (a row
+        # that did not import, a projection ahead of its snapshot).
+        if [ -s "$WEAVE_DIR/nodes.jsonl" ]; then
+            jq -r '.id // empty' "$WEAVE_DIR/nodes.jsonl" >> "$_snap_ids" 2>/dev/null || {
+                echo -e "${RED}Error: could not read the committed nodes.jsonl ids; load not completed${NC}" >&2
+                return 1
+            }
+        fi
+        # A snapshot without the held-set:v1 marker, over a non-empty catalog,
+        # was written before the held delta set (wv-d41bea): this load migrates it.
+        local _migrating
+        _migrating=$(_load_migrating "$WV_DB" "$WEAVE_DIR" "$accept_unheld") || return 1
         if ! _delta_v2_replay "$WEAVE_DIR" "$WV_DB"; then
             echo -e "${RED}Error: Delta v2 replay or node search index rebuild failed${NC}" >&2
             # Strict refused the catalog after the snapshot was installed: put
@@ -3184,6 +3438,25 @@ EOF
         # with no deltas present) and is idempotent.
         _reconcile_tombstones "$WV_DB" || return 1
 
+        # Every node the replay added or removed must be accounted for
+        # (wv-097e17, judge panel q3: refuse, name the ids, exit non-zero).
+        # Printing Loaded over such a graph let pruned nodes return as live
+        # work in every fresh clone of a repository with no cutover marker.
+        local _unaccounted _ua_rc=0
+        _unaccounted=$(_load_unaccounted_nodes "$WV_DB" "$_snap_ids" "$WEAVE_DIR/deltas" "$_migrating") || _ua_rc=$?
+        local _held_absent
+        _held_absent=$(_load_held_absent "$WV_DB") || _ua_rc=2
+        if [ -n "$_held_absent" ] && [ "$accept_unheld" = true ]; then
+            _load_accept_held_absent "$WV_DB" "$_held_absent" || _ua_rc=2
+            _held_absent=""
+        fi
+        [ -n "$_held_absent" ] && _unaccounted=$(printf '%s\n%s\n' "$_unaccounted" "$_held_absent" | grep -v '^$')
+        rm -f -- "$_snap_ids"
+        if [ "$_ua_rc" -ne 0 ] || [ -n "$_unaccounted" ]; then
+            _load_refuse_unaccounted "$_ua_rc" "$_unaccounted" "$_migrating" "${pre_load_db:-}"
+            return 1
+        fi
+
         # This database now holds the state.sql of every compaction read above,
         # so its own dumps pass the writer fence (wv-aac412). A failed record
         # leaves the fence closed, which only refuses dumps until the next load.
@@ -3195,6 +3468,9 @@ EOF
         local _ack_reasons
         if ! _ack_reasons=$(wv_load_attempt_finish "$WV_DB" "$WEAVE_DIR" "$_ack_before" 2>&1 >/dev/null); then
             echo -e "${YELLOW}ℹ${NC} Load not acknowledged: ${_ack_reasons:-could not record the attempt}" >&2
+        elif ! wv_held_sync "$WV_DB" "$WEAVE_DIR"; then
+            # Unrecorded, the held set only stays smaller: later loads replay more.
+            echo -e "${YELLOW}⚠${NC} Could not record the held delta set; the next load replays deltas this graph holds" >&2
         fi
 
         # AFTER the replay and the tombstone pass, so a node the deltas restore
@@ -4134,7 +4410,7 @@ cmd_compact() {
             cmd_compact_pre_cutover "${_pc_args[@]}"
             return ;;
         *" --help "*|*" -h "*)
-            echo "Usage: wv compact --pre-cutover [--dry-run]"
+            echo "Usage: wv compact --pre-cutover [--dry-run] [--json]"
             echo "  Compact replayed deltas through Stage A: a transaction that proves"
             echo "  each delta is in the committed state before removing it."
             echo "  The age-based mode (no --pre-cutover) is retired: it deleted deltas"
@@ -4267,10 +4543,19 @@ _prune_tombstone_floor_seq() {
 # its own: a file whose last row has no newline (an interrupted append) used to
 # reach jq through one cat with the next file's first row fused onto it, so one
 # torn row also corrupted an intact one. Every non-blank row must parse as a
-# JSON object. An unparseable row refuses: nothing on stdout, status 1, and
+# node row: a JSON object with an id of the node-id shape (wv- then lowercase
+# letters and digits), a text, and no key outside WV_ARCHIVE_ROW_KEYS
+# (wv-da0640: spliced fragments with keys like "updatatus", ids that were
+# sentences, or no id at all passed as objects). An unparseable row refuses:
+# nothing on stdout, status 1, and
 # stderr names file:line, with the repair path for a torn final row. Callers
 # check the status; an unreadable archive is never read as an empty one. No
 # directory or no files: no rows, status 0.
+# The keys an archive row may carry: the nodes table's columns, generated
+# ones included (SELECT * FROM nodes), plus the edges prune attaches.
+# tests/test-prune-policy.sh checks this against the live schema.
+WV_ARCHIVE_ROW_KEYS='["alias","created_at","edges","id","lineage_actor","lineage_seq","metadata","priority","status","text","type","updated_at"]'
+
 _wv_archive_rows() {
     local dir="$1" tmp f where rc i _ar_files=() _ar_bad=() _ar_line=()
     [ -d "$dir" ] || return 0
@@ -4280,11 +4565,14 @@ _wv_archive_rows() {
         [ -f "$f" ] || continue
         # Line numbers are counted here, not taken from input_line_number, which
         # counts newlines read and so is one short on a final row without one.
-        where=$(jq -nRc --arg f "$f" '
+        where=$(jq -nRc --arg f "$f" --argjson allowed "$WV_ARCHIVE_ROW_KEYS" '
             foreach inputs as $l (0; . + 1; [., $l])
             | select(.[1] | length > 0) | .[0] as $n
             | (.[1] | try fromjson catch null)
-            | if type == "object" then . else ("\($n)" | halt_error(3)) end' "$f" 2>&1 >>"$tmp")
+            | if type == "object"
+                 and ((.id | type) == "string") and (.id | test("^wv-[a-z0-9]+$"))
+                 and has("text") and ((keys - $allowed) | length == 0)
+              then . else ("\($n)" | halt_error(3)) end' "$f" 2>&1 >>"$tmp")
         rc=$?
         if [ "$rc" -eq 3 ]; then
             _ar_bad+=("$f"); _ar_line+=("$where")
@@ -4302,7 +4590,7 @@ _wv_archive_rows() {
     for i in "${!_ar_bad[@]}"; do
         file=${_ar_bad[$i]}; line=${_ar_line[$i]}
         [ "$line" -gt 0 ] || continue
-        echo -e "${RED}Error: unparseable archive row at $file:$line; the archive was not read${NC}" >&2
+        echo -e "${RED}Error: unparseable archive row at $file:$line (not a node row: bad JSON, no wv- id or text, or a key a node row does not have); the archive was not read${NC}" >&2
         text=$(sed -n "${line}p" -- "$file")
         id=""
         [[ "$text" =~ \"id\"[[:space:]]*:[[:space:]]*\"([^\"]+)\" ]] && id=${BASH_REMATCH[1]}
@@ -4392,9 +4680,11 @@ _prune_compact_archive_rows() {
     local dry_run="$1" backup="$2" archive_dir="$3" files="$4" all="$5"
     local rows ids nodes
     rows=$(grep -c . "$all")
-    ids=$(jq -r '.id' "$all") || {
+    # One line per row: the id JSON-encoded, so an id holding a newline is
+    # still one id (wv-da0640).
+    ids=$(jq -c '.id' "$all") || {
         echo -e "${RED}Error: could not read the node ids in the archive; nothing compacted${NC}" >&2; return 1; }
-    nodes=$(sort -u <<< "$ids" | grep -c .)
+    nodes=$(LC_ALL=C sort -u <<< "$ids" | grep -c .)
     if [ "$dry_run" = true ]; then
         echo "Would compact $(printf '%s\n' "$files" | grep -c .) archive file(s), $rows row(s), to $nodes row(s): the latest per node."
         return 0
@@ -4441,6 +4731,17 @@ _prune_compact_archive_rows() {
     echo -e "${GREEN}✓${NC} Compacted the archive: $rows row(s) in $(printf '%s\n' "$files" | grep -c .) file(s) -> $kept row(s), one per node, in $out (backup: $backup_abs)"
 }
 
+# _wv_deltas_tracked — status 0 when this repository's delta catalog travels by
+# git: .weave/deltas is inside a git work tree and not ignored. Anything else,
+# an ignored catalog or no repository, is untracked; so is a check that cannot
+# run (an unread answer is not "tracked", wv-4d45e6).
+_wv_deltas_tracked() {
+    local top rc=0
+    top=$(git -C "$WEAVE_DIR" rev-parse --show-toplevel 2>/dev/null) || return 1
+    git -C "$top" check-ignore -q -- "$WEAVE_DIR/deltas/.wv-tracked-probe.sql" 2>/dev/null || rc=$?
+    [ "$rc" -eq 1 ]
+}
+
 # _prune_compact_tombstones DRY_RUN — wv prune --compact-tombstones (prune
 # policy P3, wv-3937eb; templates/procedures/prune-policy.md). A tombstone is
 # compacted only when every rostered clone's watermark is above its lineage
@@ -4452,6 +4753,18 @@ _prune_compact_tombstones() {
     local dry_run="$1"
     if [ "${WV_TOMBSTONE_COMPACTION:-0}" != "1" ]; then
         echo -e "${RED}Error: tombstone compaction is off (set WV_TOMBSTONE_COMPACTION=1 in a repository whose clones are rostered with watermarks; see wv guide --procedure=prune-policy)${NC}" >&2
+        return 1
+    fi
+    # Owner ruling R-q2 on wv-d41bea (2026-12-06): a replica of a repository
+    # whose deltas are gitignored keeps its own copy of a delta after another
+    # replica compacts it away, so once the tombstone is gone that copy is
+    # unheld again and replays: the removed node comes back. Tombstones are
+    # compacted only where the catalog travels by git. Lift path: a replica
+    # registry census showing every replica synced (invariant I5).
+    if ! _wv_deltas_tracked; then
+        echo -e "${RED}Error: tombstone compaction refuses here: $WEAVE_DIR/deltas is not tracked by git (gitignored, or no repository).${NC}" >&2
+        echo "  Another replica can keep a delta this one compacts away; with its tombstone gone, the deleted node would" >&2
+        echo "  return from that copy (wv-d41bea). Compaction needs a git-tracked catalog, or a census of every replica (I5)." >&2
         return 1
     fi
     local roster_py="${WV_LIB_DIR:-$SCRIPT_DIR}/lib/wv-clone-roster.py"
@@ -4485,7 +4798,12 @@ _prune_compact_tombstones() {
         echo -e "${YELLOW}Would compact $n tombstone(s)${NC}"
         return 0
     fi
-    db_query "BEGIN IMMEDIATE; DELETE FROM tombstones WHERE $where; COMMIT;" || {
+    # Record what is removed (wv-ed2b49): with the tombstone gone, the held
+    # creation delta is what keeps the node gone, and a load must not take its
+    # absence for a hand edit.
+    db_query "BEGIN IMMEDIATE;
+        INSERT OR IGNORE INTO replay_held(id) SELECT 'compacted:' || kind || ':' || id FROM tombstones WHERE $where;
+        DELETE FROM tombstones WHERE $where; COMMIT;" || {
         echo -e "${RED}Error: compaction refused by the database; nothing compacted${NC}" >&2
         return 1
     }

@@ -995,6 +995,31 @@
       ]
     },
     {
+      "rule_id": "compaction_requires_tracked_catalog",
+      "summary": "Deltas may not be compacted where git does not track the delta catalog: another replica can keep a copy of what is retired, and no candidate is examined.",
+      "basis": "invariant",
+      "decisions": [
+        "allow",
+        "deny"
+      ],
+      "applies_to": [
+        {
+          "kind": "operation",
+          "operation": "compact"
+        }
+      ],
+      "bypass": [],
+      "sites": [
+        {
+          "owner": "command_gate",
+          "path": "scripts/lib/wv-compact-pre-cutover.sh",
+          "function": "_pc_require_tracked_catalog",
+          "anchor": "wv_policy_verdict compaction_requires_tracked_catalog",
+          "occurrences": 2
+        }
+      ]
+    },
+    {
       "rule_id": "cutover_waits_for_claims",
       "summary": "A causal cutover may not run while agents hold claims.",
       "basis": "invariant",

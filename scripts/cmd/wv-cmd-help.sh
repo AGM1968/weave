@@ -723,7 +723,7 @@ commits list from their children."
             print_command_help "wv clean-ghosts [--dry-run]" "Remove edges that reference deleted nodes."
             ;;
         compact)
-            print_command_help "wv compact --pre-cutover [--dry-run|--resume|--abort|--restore=MANIFEST]" "Compaction runs only as --pre-cutover; without it wv compact refuses and deletes nothing (the age-based mode is retired, wv-00a3ba). --pre-cutover waits while another actor holds a claim and retires the v1 deltas the loader skips since the causal cutover, under the maintenance lock, with an equivalence check, a committed manifest and a declared identity transition; --resume/--abort finish an interrupted run, --restore brings the files back (docs/PROPOSAL-delta-retention.md)."
+            print_command_help "wv compact --pre-cutover [--dry-run|--resume|--abort|--restore=MANIFEST] [--json]" "Compaction runs only as --pre-cutover; without it wv compact refuses and deletes nothing (the age-based mode is retired, wv-00a3ba). It refuses where git does not track .weave/deltas, and reports already_satisfied with the count examined when nothing is eligible; --json prints the outcome as one JSON line. --pre-cutover waits while another actor holds a claim and retires the v1 deltas the loader skips since the causal cutover, under the maintenance lock, with an equivalence check, a committed manifest and a declared identity transition; --resume/--abort finish an interrupted run, --restore brings the files back (docs/PROPOSAL-delta-retention.md)."
             ;;
         cutover)
             print_command_help "wv cutover [--yes] [--force] [--json]" "Stamp the causal cutover (.weave/causal-cutover) so cmd_load skips the pre-lineage v1 delta back-catalog. Operator-run; requires every agent synced."
@@ -751,7 +751,7 @@ stdin closed, so it cannot read the rest of the batch.
             print_command_help "wv sync [--gh] [--dry-run] [--mode=fast|full|repair] [--node=<id>]" "Persist in-memory graph state to the git-backed .weave layer and optionally sync GitHub issues. Modes: fast (bounded to focus + impacted set, default for wv ship/session-end), full (exhaustive reconcile), repair (resumable from .weave/repair-checkpoint.json after timeout/interrupt — use after wv recover or stop-hook recommendation)."
             ;;
         load)
-            print_command_help "wv load" "Load the graph from the git-backed .weave layer."
+            print_command_help "wv load [--accept-unheld]" "Load the graph from the git-backed .weave layer. A load refuses, naming the ids, when its replay adds or removes a node the snapshot cannot account for. --accept-unheld migrates a snapshot written before the held delta set once each named id is checked."
             ;;
         version)
             print_command_help "wv version" "Print the installed Weave CLI version."

@@ -353,6 +353,58 @@ assert_equals "same" "$(cmp -s "$TEST_DIR/ar-want" "$REPO_AR/.gitignore" && echo
 mkdir -p "$REPO_AR/.weave/archive" && echo '{"id":"wv-a"}' > "$REPO_AR/.weave/archive/2026-12-05.jsonl"
 assert_equals "tracked" "$(git -C "$REPO_AR" check-ignore -q .weave/archive/2026-12-05.jsonl && echo ignored || echo tracked)" \
     "...so the archive is committed with the graph"
+
+# wv-6bed78: un-ignored, an untracked archive is committed whole by the next
+# git add .weave/. --update checks it first: compacts a readable one with
+# repeated rows, keeps the line for a torn one or one still over the bound.
+# Backups go under a scratch XDG_DATA_HOME, never the real home.
+export XDG_DATA_HOME="$TEST_DIR/xdg"
+ar_case() {  # ar_case <name> — a repo with the retired line and no archive yet
+    local r
+    r=$(make_test_repo "$1")
+    "$WV" init-repo >/dev/null 2>&1
+    printf '%s\n' '.weave/archive/' >> "$r/.gitignore"
+    mkdir -p "$r/.weave/archive"
+    echo "$r"
+}
+ar_line() { grep -qxF '.weave/archive/' "$1/.gitignore" && echo kept || echo removed; }
+
+REPO_AD=$(ar_case "archive-dup")
+printf '%s\n' '{"id":"wv-a","text":"a","status":"done","updated_at":"1"}' '{"id":"wv-b","text":"b","status":"done"}' > "$REPO_AD/.weave/archive/2026-11-01.jsonl"
+printf '%s\n' '{"id":"wv-a","text":"a","status":"done","updated_at":"2"}' > "$REPO_AD/.weave/archive/2026-11-02.jsonl"
+out_ad=$(cd "$REPO_AD" && "$WV" init-repo --update 2>&1)
+assert_equals "removed" "$(ar_line "$REPO_AD")" "a readable untracked archive with repeated rows: the line is removed"
+assert_equals "2" "$(cat "$REPO_AD"/.weave/archive/*.jsonl | grep -c .)" "...after compacting it to one row per node"
+assert_equals "2" "$(cat "$REPO_AD"/.weave/archive/*.jsonl | jq -r 'select(.id=="wv-a") | .updated_at')" "...keeping the latest row"
+assert_equals "1" "$(find "$XDG_DATA_HOME/weave/archive-backups" -name 'archive-dup-*.tar.gz' | grep -c .)" \
+    "...with a backup outside the repository"
+assert_contains "$out_ad" "Compacted the archive" "...and says it compacted"
+
+REPO_AT=$(ar_case "archive-torn")
+printf '%s\n' '{"id":"wv-a","text":"a","status":"done"}' > "$REPO_AT/.weave/archive/2026-11-01.jsonl"
+printf '%s' '{"id":"wv-a","sta' >> "$REPO_AT/.weave/archive/2026-11-01.jsonl"
+cp "$REPO_AT/.weave/archive/2026-11-01.jsonl" "$TEST_DIR/at-before"
+out_at=$(cd "$REPO_AT" && "$WV" init-repo --update 2>&1)
+assert_equals "kept" "$(ar_line "$REPO_AT")" "a torn untracked archive: the line stays"
+assert_equals "same" "$(cmp -s "$TEST_DIR/at-before" "$REPO_AT/.weave/archive/2026-11-01.jsonl" && echo same || echo changed)" \
+    "...and the archive is unchanged"
+assert_contains "$out_at" "cannot be read" "...saying the archive cannot be read"
+assert_contains "$out_at" "wv prune --compact-archive --backup=" "...and naming the repair"
+
+REPO_AL=$(ar_case "archive-large")
+awk 'BEGIN { pad = sprintf("%0200d", 0); for (i = 0; i < 60000; i++) printf "{\"id\":\"wv-l%d\",\"text\":\"%s\"}\n", i, pad }' \
+    > "$REPO_AL/.weave/archive/2026-11-01.jsonl"
+out_al=$(cd "$REPO_AL" && "$WV" init-repo --update 2>&1)
+assert_equals "kept" "$(ar_line "$REPO_AL")" "an untracked archive over the bound with one row per node: the line stays"
+assert_contains "$out_al" "commit it deliberately" "...saying how to carry it on purpose"
+
+REPO_AK=$(ar_case "archive-tracked")
+printf '%s\n' '{"id":"wv-a"}' '{"id":"wv-a"}' > "$REPO_AK/.weave/archive/2026-11-01.jsonl"
+git -C "$REPO_AK" add -f .weave/archive/2026-11-01.jsonl
+(cd "$REPO_AK" && "$WV" init-repo --update >/dev/null 2>&1)
+assert_equals "removed" "$(ar_line "$REPO_AK")" "an archive git already tracks: the line is removed"
+assert_equals "2" "$(grep -c . "$REPO_AK/.weave/archive/2026-11-01.jsonl")" "...without compacting it"
+unset XDG_DATA_HOME
 cd "$REPO_RR"
 
 # --- skip existing files (no --force) ---
@@ -928,9 +980,15 @@ assert_file_absent "$REPO5/.weave/patterns/managed/prose-ai-vocabulary.yaml" \
 assert_contains "$(cat "$REPO5/.weave/patterns/managed/.overridden")" \
     "prose-ai-vocabulary.yaml" \
     "--update: records the shadowed managed rule id in .overridden"
-PATTERN_HASH_BEFORE=$(find "$REPO5/.weave/patterns" -type f -print0 | sort -z | xargs -0 sha256sum)
+# Hash every file through the sourced sha256sum function (GNU or BSD, via
+# wv-resolve-runtime.sh); xargs would run a sha256sum binary macOS lacks.
+pattern_hashes() {
+    local f
+    while IFS= read -r -d '' f; do sha256sum "$f"; done < <(find "$1" -type f -print0 | sort -z)
+}
+PATTERN_HASH_BEFORE=$(pattern_hashes "$REPO5/.weave/patterns")
 "$WV" init-repo --agent=all --update >/dev/null
-PATTERN_HASH_AFTER=$(find "$REPO5/.weave/patterns" -type f -print0 | sort -z | xargs -0 sha256sum)
+PATTERN_HASH_AFTER=$(pattern_hashes "$REPO5/.weave/patterns")
 assert_equals "$PATTERN_HASH_BEFORE" "$PATTERN_HASH_AFTER" \
     "--update: managed pattern projection is idempotent"
 

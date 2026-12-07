@@ -68,7 +68,10 @@ for i in 01 02 03 04 05 06 07 08 09 10 11 12; do
 done
 
 identity() { WV_HOT_ZONE="$TMP/hot" WV_CONFIG_DIR="$TMP/cfg" bash -c "for l in wv-config.sh wv-db.sh wv-graph-diff.sh; do source '$LIB/'\$l 2>/dev/null; done; wv_graph_identity '$1'"; }
-weave_state() { (cd "$R" && find .weave -type f ! -name '*.log' -print0 | sort -z | xargs -0 sha256sum 2>/dev/null); }
+# Each file through the sourced sha256sum function (GNU or BSD), not xargs's binary.
+weave_state() {
+    (cd "$R" && while IFS= read -r -d '' f; do sha256sum "$f" 2>/dev/null; done < <(find .weave -type f ! -name '*.log' -print0 | sort -z))
+}
 id0=$(identity "$DB"); head0=$(git -C "$R" rev-parse -q --verify HEAD || echo none); weave0=$(weave_state)
 ready0=$(w ready --json 2>/dev/null)
 

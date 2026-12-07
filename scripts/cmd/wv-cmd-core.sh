@@ -2556,9 +2556,37 @@ _store_node_commits() {
     db_query "UPDATE nodes SET metadata=json_patch(COALESCE(metadata, '{}'), '$patch_json') WHERE id='$(sql_escape "$id")';"
 }
 
+# _aggregate_restore_rewritten_children <epic_id> — re-store, from their
+# Weave-ID trailers, the children whose recorded commits no ref reaches any
+# more (wv-d4a6a6). A close records SHAs before the push protocol's rebase
+# rewrites them; the liveness filter then dropped the old SHAs from the epic's
+# union and nothing derived the rewritten ones, so the epic lost those children
+# (wv-794d53 lacked wv-1aed7f and wv-4aad72). wv-6c1baf repointed such refs by
+# trailer by hand; _store_node_commits does it here, keeping what is reachable.
+# One rev-list for all children; a no-op when git cannot answer (the filter
+# fails open, so nothing reads as dead).
+_aggregate_restore_rewritten_children() {
+    local epic_id="$1" pairs union live child
+    declare -f _commit_refs_keep_live >/dev/null 2>&1 || return 0
+    pairs=$(db_query_json "
+        SELECT id, metadata FROM nodes
+        WHERE id IN (SELECT source FROM edges WHERE target='$(sql_escape "$epic_id")' AND type='implements');
+    " 2>/dev/null | jq -r '.[] | .id as $id | (.metadata // "" | try fromjson catch {})
+        | (.commits // []) | if type == "array" then .[] else empty end | "\($id)\t\(.)"' 2>/dev/null) || return 0
+    [ -n "$pairs" ] || return 0
+    union=$(cut -f2 <<< "$pairs" | jq -R . | jq -sc 'unique') || return 0
+    live=$(_commit_refs_keep_live "$union") || return 0
+    while IFS= read -r child; do
+        [ -n "$child" ] && _store_node_commits "$child"
+    done < <(jq -rn --slurpfile u <(printf '%s' "$union") --slurpfile l <(printf '%s' "$live") '$u[0] - $l[0] | .[]' \
+                | awk -F'\t' 'NR == FNR { dead[$0] = 1; next } ($2 in dead) && !seen[$1]++ { print $1 }' - <(printf '%s\n' "$pairs"))
+    return 0
+}
+
 _aggregate_epic_commits() {
     local epic_id="$1"
     local child_metas all_shas
+    _aggregate_restore_rewritten_children "$epic_id"
     child_metas=$(db_query_json "
         SELECT metadata FROM nodes
         WHERE id IN (SELECT source FROM edges WHERE target='$(sql_escape "$epic_id")' AND type='implements');
@@ -5984,6 +6012,25 @@ validate_update_metadata_json() {
     fi
 }
 
+# _wv_require_live_node <id> <command> -- refuse (return 1) unless the live
+# graph holds <id>. An UPDATE ... WHERE id matching no row is not an error to
+# SQLite, so update and touch printed success and stored nothing; after a load
+# that missed a node, that was a silently lost write (wv-1aed7f, wv-bb8255).
+# A failed count refuses too: an unanswered question is not a yes.
+_wv_require_live_node() {
+    local id="$1" command="$2" count
+    if ! count=$(db_query "SELECT COUNT(*) FROM nodes WHERE id='$(sql_escape "$id")';" 2>/dev/null); then
+        echo -e "${RED}Error: could not check that node $id exists; nothing was written${NC}" >&2
+        return 1
+    fi
+    count=$(printf '%s' "$count" | tr -d '[:space:]')
+    if [ "$count" != "1" ]; then
+        echo -e "${RED}Error: node $id not found; wv $command wrote nothing${NC}" >&2
+        echo "Run 'wv show $id' to see whether it was removed or archived, or 'wv load' if it should be here." >&2
+        return 1
+    fi
+}
+
 cmd_update() {
     local id="${1:-}"
     shift || true
@@ -6140,6 +6187,10 @@ cmd_update() {
         esac
         shift
     done
+
+    # Every argument is parsed and validated first, so --help and argument
+    # errors keep their own messages; nothing is written before this check.
+    _wv_require_live_node "$id" update || return 1
 
     # The metadata patch is staged so --kind can join it (wv-f7dfd3): a patch
     # touching node_kind or type is mirrored and validated before it is merged.
@@ -6325,6 +6376,9 @@ cmd_touch() {
         echo "Error: --metadata=JSON, --intent=TEXT, or --files=PATH required" >&2
         return 1
     fi
+
+    # Silent on success only: an absent node is an error on stderr (wv-1aed7f).
+    _wv_require_live_node "$id" touch || return 1
 
     if [ -n "$metadata" ]; then
         validate_metadata_risk_level "$metadata" "--metadata" || return 1

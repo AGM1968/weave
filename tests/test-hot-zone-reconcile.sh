@@ -103,7 +103,7 @@ echo "== wv hotzone diff"
 fixture diff
 out=$("$WV" hotzone diff "$B/brain.db" "$A/brain.db"); rc=$?
 check "identical copies exit 0" "0" "$rc"
-has "and say so, naming every durable table" "identical: nodes edges node_files tombstones agree" "$out"
+has "and say so, naming every durable table" "identical: nodes edges node_files tombstones replay_held agree" "$out"
 edit_both
 out=$("$WV" hotzone diff "$B/brain.db" "$A/brain.db"); rc=$?
 check "divergent copies exit 1" "1" "$rc"
@@ -286,7 +286,7 @@ check "the repository's placement is refused (whole zone)" "1" "$rc"
 has "with the conflict message" "both hold databases" "$out"
 out=$(in_conflict hotzone diff "$CL/brain.db" "$CN/brain.db"); rc=$?
 check "yet the advised diff runs there, with no override" "0" "$rc"
-has "and compares the copies" "identical: nodes edges node_files tombstones agree" "$out"
+has "and compares the copies" "identical: nodes edges node_files tombstones replay_held agree" "$out"
 check "touching no hot zone and writing neither copy" "$before" \
     "$(zone_state)"
 # One repository in two zones (per-repository refusal), the same way.

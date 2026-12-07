@@ -66,6 +66,13 @@ mkdir -p "$R/scripts" "$T/cfg"
 printf '#!/bin/bash\n' > "$R/install.sh"; chmod +x "$R/install.sh"
 printf '#!/bin/bash\n' > "$R/scripts/tool.sh"
 export WV_CONFIG_DIR="$T/cfg"
+# The running install's provenance is the second witness (wv-4aad72): a private
+# HOME whose install records $R as its source, never the real install's, which
+# names whatever checkout this machine installed from.
+_REAL_HOME="$HOME"; export HOME="$T/home"
+mkdir -p "$HOME/.local/lib/weave/lib"
+provenance() { printf 'source_path=%s\n' "$1" > "$HOME/.local/lib/weave/lib/INSTALL_PROVENANCE"; }
+provenance "$R"
 empty "a consumer with its own install.sh and no recorded source gets no advisory" \
     "$(advise "$R/scripts/tool.sh")"
 printf '%s\n' "$T/elsewhere" > "$T/cfg/source-path"; mkdir -p "$T/elsewhere"
@@ -77,7 +84,10 @@ has "the recorded install-source checkout gets the advisory" \
 ln -s "$R" "$T/repo-link"; printf '%s\n' "$T/repo-link" > "$T/cfg/source-path"
 has "...also when the recorded source names it through a symlink" \
     "$(advise "$R/scripts/tool.sh")" "Edited installed source"
-unset WV_CONFIG_DIR
+printf '%s\n' "$R" > "$T/cfg/source-path"; provenance "$T/release-asset"
+empty "a stale pointer, the install having come from elsewhere, gets no advisory" \
+    "$(advise "$R/scripts/tool.sh")"
+unset WV_CONFIG_DIR; export HOME="$_REAL_HOME"
 
 echo "Results: $pass/$run passed"
 [ "$pass" -eq "$run" ]

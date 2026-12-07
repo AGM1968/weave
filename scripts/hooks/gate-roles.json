@@ -24,6 +24,7 @@
     "scripts/lib/wv-violation-vocabulary.gen.sh",
     "scripts/lib/wv-config.sh",
     "scripts/lib/wv-python-floor.sh",
+    "scripts/lib/wv-install-source.sh",
     "scripts/lib/wv-resolve-runtime.sh",
     "scripts/lib/wv-checkpoint-ci.sh",
     "scripts/lib/wv-shell-scope.sh"

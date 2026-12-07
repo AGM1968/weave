@@ -36,7 +36,12 @@ installed_runs() {
     HOME="$T/home" WV_LIB_DIR="$T/lib" WV_CONFIG_DIR="$T/config" "$T/bin/wv" --version >/dev/null 2>&1 \
         && echo runs || echo broken
 }
-tree_sum() { find "$T/bin" "$T/lib" "$T/config" -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum; }
+# Each file through the sourced sha256sum function (GNU or BSD); xargs would run
+# a sha256sum binary macOS lacks.
+tree_sum() {
+    local f
+    while IFS= read -r -d '' f; do sha256sum "$f"; done < <(find "$T/bin" "$T/lib" "$T/config" -type f -print0 | sort -z) | sha256sum
+}
 
 echo "=== a good installer installs a CLI that runs ==="
 install_with "$SRC/install.sh"; rc=$?

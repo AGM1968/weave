@@ -460,7 +460,8 @@ def _write_tombstone(conn: sqlite3.Connection, kind: str, ident: str, lineage: t
 # Apply
 # ---------------------------------------------------------------------------
 
-def apply_op(conn: sqlite3.Connection, op: dict[str, Any], cutover_seq: int | None) -> str:
+def apply_op(conn: sqlite3.Connection, op: dict[str, Any], cutover_seq: int | None,
+             held: set[str] | None = None) -> str:
     """Apply one validated operation by mutation kind and return its outcome."""
     payload = op["payload"]
     mutation = payload["mutation"]
@@ -469,6 +470,8 @@ def apply_op(conn: sqlite3.Connection, op: dict[str, Any], cutover_seq: int | No
 
     if cutover_seq is not None and lineage[0] < cutover_seq:
         return "skipped_pre_cutover"
+    if held and ("v2:" + str(op.get("operation_id", ""))) in held:
+        return "skipped_held"
 
     if kind == "node_create":
         return _apply_node_create(conn, payload["entity"]["id"], mutation["row"], lineage)
@@ -1184,6 +1187,24 @@ def _detect_lineage_collisions(op_paths: list[Path]) -> dict[str, tuple[str, str
     return collisions
 
 
+# Node metadata keys derived from git, not authored (wv-d4a6a6): _store_node_commits
+# and _aggregate_epic_commits rebuild them from Weave-ID trailers, re-deriving refs a
+# rebase rewrote. A fork on these alone loses nothing git cannot give back, so it is
+# reported as derived, not as a lost write (invariant I12 on wv-c23057).
+_DERIVED_METADATA_KEYS = frozenset({"commit", "commits"})
+
+
+def _split_derived(field: str, differs: Any) -> tuple[list[str], Any]:
+    """(derived keys, authored remainder) of a lost write's difference.
+
+    Only a metadata difference given as a key list splits; anything else is authored whole.
+    """
+    if field != "metadata" or not isinstance(differs, list):
+        return [], differs
+    return ([k for k in differs if k in _DERIVED_METADATA_KEYS],
+            [k for k in differs if k not in _DERIVED_METADATA_KEYS])
+
+
 def _field_difference(current: Any, value: Any) -> Any:
     """The part of a lost write worth naming: changed keys for an object field, else both values."""
     if isinstance(current, dict) and isinstance(value, dict):
@@ -1347,7 +1368,9 @@ def _lost_writes(conn: sqlite3.Connection, op_paths: list[Path],
                 writes[(key, field, frozen)] = writes.get((key, field, frozen), 0) + 1
     lost: list[dict[str, Any]] = []
     for path, op in ops:
-        if results_by_path.get(path, {}).get("disposition") != "precondition_conflict":
+        # A held op (wv-d41bea) is one the snapshot already decided: its loss,
+        # if it lost, is still named on every load, as the refused op was.
+        if results_by_path.get(path, {}).get("disposition") not in ("precondition_conflict", "skipped_held"):
             continue
         payload = op["payload"]
         mutation = payload["mutation"]
@@ -1378,9 +1401,13 @@ def _lost_writes(conn: sqlite3.Connection, op_paths: list[Path],
                 continue  # the start was re-entered: the siblings can be sequential
             if _edited_since(field, patch.get("expected"), lost_lineage, patches.get((key, field), []), column):
                 continue  # the field was edited again after the fork: the conflict is past
+            differs = _field_difference(current[field], patch["value"])
+            derived, authored = _split_derived(field, differs)
             lost.append({
                 "entity": ":".join(key[1:]), "field": field,
-                "differs": _field_difference(current[field], patch["value"]),
+                "differs": differs,
+                # Empty `authored` with keys in `derived`: nothing lost that git does not rebuild.
+                "derived": derived, "authored": authored,
                 "lineage": [payload["lineage"]["seq"], payload["lineage"]["actor"]],
                 "operation_id": str(op.get("operation_id", "")),
             })
@@ -1446,6 +1473,20 @@ def _snapshot_lineage(conn: sqlite3.Connection) -> int:
     return best
 
 
+def _note_held_create(held_creates: set[str], op: dict[str, Any], disp: str) -> None:
+    """Record the node a skipped held creation names (wv-ed2b49)."""
+    if disp == "skipped_held" and op["payload"]["mutation"]["kind"] == "node_create":
+        held_creates.add(str(op["payload"]["entity"]["id"]))
+
+
+def _replay_held(conn: sqlite3.Connection) -> set[str]:
+    """The delta identities the loaded snapshot holds (wv-d41bea); empty before the table exists."""
+    try:
+        return {str(r[0]) for r in conn.execute("SELECT id FROM replay_held WHERE id LIKE 'v2:%'")}
+    except sqlite3.Error:
+        return set()
+
+
 def _op_lineage_seq(path: Path) -> int | None:
     """An op's lineage seq, or None when it cannot be read (it is then in scope)."""
     try:
@@ -1508,6 +1549,10 @@ def evaluate(
     conn = sqlite3.connect(str(db_path))
     conn.executescript(TOMBSTONES_DDL)
     snapshot = _snapshot_lineage(conn)
+    held = _replay_held(conn)
+    # Nodes whose held creation this replay skipped (wv-ed2b49): the load
+    # checks each is present, tombstoned or recorded as compacted.
+    held_creates: set[str] = set()
     since: int | None = snapshot if strict_since == "snapshot" else (
         strict_since if isinstance(strict_since, int) else None)
     conn.execute("BEGIN")
@@ -1546,7 +1591,8 @@ def evaluate(
                     if op_id in seen:
                         disp = "duplicate" if seen[op_id] == op_hash else "identity_hash_mismatch"
                     else:
-                        disp = apply_op(conn, op, cutover_seq)
+                        disp = apply_op(conn, op, cutover_seq, held)
+                        _note_held_create(held_creates, op, disp)
                         if disp == "precondition_conflict":
                             # Tentative: not yet recorded in `seen`, so this
                             # exact op_id can still be retried (and, once
@@ -1596,7 +1642,8 @@ def evaluate(
     finally:
         conn.close()
     results = [results_by_path[str(p)] for p in op_paths if str(p) in results_by_path]
-    return {"results": results, "aborted": aborted, "lost_writes": lost, "dropped_writes": dropped}
+    return {"results": results, "aborted": aborted, "lost_writes": lost, "dropped_writes": dropped,
+            "held_creates": sorted(held_creates)}
 
 
 def _summary(results: list[dict[str, Any]]) -> dict[str, int]:

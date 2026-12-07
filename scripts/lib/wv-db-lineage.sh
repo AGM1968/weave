@@ -252,6 +252,9 @@ CREATE TABLE IF NOT EXISTS tombstones (
     lineage_actor TEXT NOT NULL DEFAULT '' CHECK(typeof(lineage_actor) = 'text'),
     PRIMARY KEY (kind, id)
 );
+CREATE TABLE IF NOT EXISTS replay_held (
+    id TEXT PRIMARY KEY CHECK(typeof(id) = 'text' AND id != '')
+);
 MIGRATE_OBJECTS
     ) && [ "$_preinit" -ne 1 ]; then
         echo "Error: lineage migration could not create the replay indexes or the tombstones table: $_obj_err" >&2
